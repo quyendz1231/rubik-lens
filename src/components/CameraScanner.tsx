@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -9,6 +9,11 @@ import {
   AlertCircle,
   Zap,
   ZapOff,
+  RotateCcw,
+  ExternalLink,
+  ArrowLeft,
+  ArrowDown,
+  ArrowUp,
 } from 'lucide-react';
 import {
   classifyAllWithCenterCalibration,
@@ -23,12 +28,60 @@ interface CameraScannerProps {
 
 const STABLE_FRAMES_NEEDED = 6; // ~0.75s steady hold
 const SAMPLE_INTERVAL_MS = 125;
-const CAPTURE_COOLDOWN_MS = 1150;
+const CAPTURE_COOLDOWN_MS = 900;
 
-/** Subtle pleasant shutter chime via Web Audio API (no external asset needed) */
+interface FlipInstruction {
+  arrow: 'left' | 'down' | 'up';
+  headline: string;
+  detail: string;
+}
+
+const FLIP_TO_FACE: Record<Face, FlipInstruction> = {
+  F: {
+    arrow: 'left',
+    headline: 'Đưa mặt XANH LÁ vào khung',
+    detail: 'Giữ Trắng ở mép trên, Vàng ở mép dưới.',
+  },
+  R: {
+    arrow: 'left',
+    headline: 'Xoay cả khối sang TRÁI 1 mặt',
+    detail: 'Đưa mặt ĐỎ vào giữa khung · vẫn giữ Trắng ở trên.',
+  },
+  B: {
+    arrow: 'left',
+    headline: 'Xoay tiếp sang TRÁI 1 mặt',
+    detail: 'Đưa mặt XANH DƯƠNG vào giữa khung · vẫn giữ Trắng ở trên.',
+  },
+  L: {
+    arrow: 'left',
+    headline: 'Xoay tiếp sang TRÁI 1 mặt',
+    detail: 'Đưa mặt CAM vào giữa khung · vẫn giữ Trắng ở trên.',
+  },
+  U: {
+    arrow: 'down',
+    headline: 'Về Xanh lá → Cúi mặt TRẮNG vào camera',
+    detail: 'Xanh dương ở mép TRÊN · Xanh lá ở mép DƯỚI.',
+  },
+  D: {
+    arrow: 'up',
+    headline: 'Lật từ dưới lên → Đưa mặt VÀNG vào camera',
+    detail: 'Xanh lá ở mép TRÊN · Xanh dương ở mép DƯỚI.',
+  },
+};
+
+function detectIosInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const isInApp = /Zalo|FBAN|FBAV|Messenger|Instagram|Line|MicroMessenger/i.test(ua);
+  return isIos && isInApp;
+}
+
 function playCaptureBeep() {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
@@ -44,11 +97,10 @@ function playCaptureBeep() {
     osc.stop(ctx.currentTime + 0.15);
     window.setTimeout(() => ctx.close().catch(() => {}), 250);
   } catch {
-    // Ignore audio errors on muted/restricted devices
+    // Ignore audio errors
   }
 }
 
-/** Compute glare-trimmed mean RGB inside a sampling rectangle */
 function sampleCellRgb(
   data: Uint8ClampedArray,
   imgWidth: number,
@@ -119,27 +171,34 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  const isIosInApp = useMemo(() => detectIosInAppBrowser(), []);
+
+  // User must tap "Bắt đầu quét" first so they can read orientation & iOS gets a user gesture
+  const [scanStarted, setScanStarted] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
+  const [videoFrozen, setVideoFrozen] = useState(false);
+  const [cameraRetryKey, setCameraRetryKey] = useState(0);
 
   // Hands-free auto-capture toggle (ON by default)
   const [autoCapture, setAutoCapture] = useState(true);
-  const [autoProgress, setAutoProgress] = useState(0); // 0..100
+  const [autoProgress, setAutoProgress] = useState(0);
   const [centerMatched, setCenterMatched] = useState(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [flipPrompt, setFlipPrompt] = useState<{ prevName: string; targetFace: Face } | null>(null);
 
   // Live 9 detected colors & raw RGB from camera feed
   const [liveColors, setLiveColors] = useState<Face[]>(() => Array(9).fill('F'));
   const liveRgbRef = useRef<RGB[]>(Array.from({ length: 9 }, () => ({ r: 128, g: 128, b: 128 })));
 
-  // Stability tracking refs for auto-capture
+  // Stability & video health tracking refs
   const prevRgbRef = useRef<RGB[] | null>(null);
   const prevColorsRef = useRef<Face[] | null>(null);
   const stableFramesRef = useRef<RGB[][]>([]);
   const cooldownUntilRef = useRef(0);
-  const armedRescanFaceRef = useRef<Face | null>(null);
+  const lastVideoTimeRef = useRef(-1);
+  const frozenTicksRef = useRef(0);
 
   // Captured raw RGB samples per face + classified preview per face
   const [capturedRaw, setCapturedRaw] = useState<Partial<Record<Face, RGB[]>>>({});
@@ -155,24 +214,14 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const capturedCount = Object.keys(capturedFaces).length;
   const isCurrentCaptured = Boolean(capturedFaces[currentFace]);
 
-  // Keep refs synced for interval callback so we never restart the interval unnecessarily
   const calibratedCentersRef = useRef<Partial<Record<Face, RGB>>>({});
   useEffect(() => {
     const centers: Partial<Record<Face, RGB>> = {};
     for (const f of FACE_ORDER) {
-      if (capturedRaw[f]) {
-        centers[f] = capturedRaw[f]![4];
-      }
+      if (capturedRaw[f]) centers[f] = capturedRaw[f]![4];
     }
     calibratedCentersRef.current = centers;
   }, [capturedRaw]);
-
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr));
-    }, 1800);
-  }, []);
 
   const commitCapture = useCallback(
     (rawToSave: RGB[], detectedColors: Face[], isAuto: boolean) => {
@@ -182,7 +231,6 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         [currentFace]: detectedColors.map((c, idx) => (idx === 4 ? currentFace : c)),
       };
 
-      // Visual & tactile feedback
       setFlashActive(true);
       window.setTimeout(() => setFlashActive(false), 200);
       if (isAuto) {
@@ -190,15 +238,12 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         navigator.vibrate?.(45);
       }
 
-      // Reset stability counters & set cooldown before next face can auto-capture
       stableFramesRef.current = [];
       prevRgbRef.current = null;
       prevColorsRef.current = null;
       setAutoProgress(0);
       cooldownUntilRef.current = performance.now() + CAPTURE_COOLDOWN_MS;
-      armedRescanFaceRef.current = null;
 
-      // Clear manual overrides for this re-captured face
       const faceOffset = FACE_ORDER.indexOf(currentFace) * 9;
       const cleanedOverrides = { ...manualOverrides };
       for (let i = 0; i < 9; i++) {
@@ -221,7 +266,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
           updatedMap[f] = calibrated.slice(fi * 9, fi * 9 + 9);
         });
         setCapturedFaces(updatedMap);
-        showToast('✓ Đã quét đủ 6 mặt! Bấm Xác nhận & Giải ngay');
+        setFlipPrompt(null);
       } else {
         const nextUnscanned = SCAN_ORDER.findIndex((f, i) => i > stepIdx && !nextFaces[f]);
         const targetIdx =
@@ -229,13 +274,13 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             ? nextUnscanned
             : SCAN_ORDER.findIndex((f) => !nextFaces[f]);
         if (targetIdx !== -1) {
-          const nextFaceName = FACE_META[SCAN_ORDER[targetIdx]].colorNameVi;
-          showToast(`✓ Đã chụp ${meta.colorNameVi}! Xoay sang mặt ${nextFaceName}`);
+          const nextFace = SCAN_ORDER[targetIdx];
           setStepIdx(targetIdx);
+          setFlipPrompt({ prevName: meta.colorNameVi, targetFace: nextFace });
         }
       }
     },
-    [capturedFaces, capturedRaw, currentFace, manualOverrides, meta.colorNameVi, showToast, stepIdx],
+    [capturedFaces, capturedRaw, currentFace, manualOverrides, meta.colorNameVi, stepIdx],
   );
 
   const commitCaptureRef = useRef(commitCapture);
@@ -247,6 +292,9 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const autoCaptureRef = useRef(autoCapture);
   autoCaptureRef.current = autoCapture;
 
+  const flipPromptRef = useRef(flipPrompt);
+  flipPromptRef.current = flipPrompt;
+
   // Reset stability buffer whenever switching faces
   useEffect(() => {
     stableFramesRef.current = [];
@@ -256,16 +304,21 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
     setCenterMatched(false);
   }, [stepIdx]);
 
-  // Start / restart camera
+  // Start / restart camera ONLY after scanStarted is true
   useEffect(() => {
+    if (!scanStarted) return;
+
     let cancelled = false;
     setCameraReady(false);
     setCameraError(null);
+    setVideoFrozen(false);
+    lastVideoTimeRef.current = -1;
+    frozenTicksRef.current = 0;
 
     async function startCamera() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setCameraError(
-          'Trình duyệt không hỗ trợ mở camera (trên iPhone cần truy cập qua HTTPS). Bạn vẫn có thể dùng chế độ Tô màu thủ công ngay bên dưới.',
+          'Trình duyệt không hỗ trợ mở camera (trên iPhone cần mở bằng Safari qua HTTPS). Bạn vẫn có thể dùng chế độ Tô màu thủ công.',
         );
         return;
       }
@@ -289,6 +342,11 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         streamRef.current = stream;
         const video = videoRef.current;
         if (video) {
+          // Set both standard and legacy webkit inline attributes before attaching stream
+          video.setAttribute('playsinline', 'true');
+          video.setAttribute('webkit-playsinline', 'true');
+          video.setAttribute('x5-playsinline', 'true');
+          video.muted = true;
           video.srcObject = stream;
           await video.play();
           setCameraReady(true);
@@ -298,11 +356,11 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         const msg = err instanceof Error ? err.message : '';
         if (msg.includes('NotAllowedError') || msg.includes('Permission')) {
           setCameraError(
-            'Bạn chưa cấp quyền Camera. Hãy vào Cài đặt Safari → Camera → Cho phép, rồi tải lại trang.',
+            'Bạn chưa cấp quyền Camera. Hãy vào Cài đặt Safari → Camera → Cho phép, rồi thử lại.',
           );
         } else {
           setCameraError(
-            'Không mở được camera trên thiết bị này. Hãy thử đổi camera hoặc dùng chế độ Tô màu thủ công.',
+            'Không mở được camera trên thiết bị này. Hãy thử mở bằng Safari hoặc dùng chế độ Tô màu thủ công.',
           );
         }
       }
@@ -315,16 +373,34 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     };
-  }, [facingMode]);
+  }, [scanStarted, facingMode, cameraRetryKey]);
 
-  // Periodic color sampling & hands-free auto-capture engine
+  // Periodic color sampling + live center detection + hands-free auto-capture
   useEffect(() => {
-    if (!cameraReady) return;
+    if (!scanStarted || !cameraReady) return;
 
     const timer = window.setInterval(() => {
       const video = videoRef.current;
       const canvas = canvasRef.current;
       if (!video || !canvas || video.videoWidth === 0 || video.videoHeight === 0) return;
+
+      // Detect paused or frozen video stream (common in iOS Zalo/Messenger WebView after native player closes)
+      if (video.paused || video.ended) {
+        video.play().catch(() => {});
+      }
+      if (video.currentTime === lastVideoTimeRef.current) {
+        frozenTicksRef.current++;
+        if (frozenTicksRef.current >= 12) {
+          setVideoFrozen(true);
+          stableFramesRef.current = [];
+          setAutoProgress(0);
+          return;
+        }
+      } else {
+        lastVideoTimeRef.current = video.currentTime;
+        frozenTicksRef.current = 0;
+        setVideoFrozen(false);
+      }
 
       const size = 240;
       if (canvas.width !== size || canvas.height !== size) {
@@ -380,7 +456,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       liveRgbRef.current = rgbs;
       setLiveColors(detected);
 
-      // Check if center matches the expected face (with forgiving Red/Orange assist)
+      // Center color match check (with Red/Orange assist)
       const centerRgb = rgbs[4];
       const calR = calibratedCentersRef.current.R;
       const orangeAssist =
@@ -391,10 +467,20 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       const isCenterValid = rawCenterDetected === currentFace || orangeAssist;
       setCenterMatched(isCenterValid);
 
-      // Auto-capture logic: only active for unscanned faces (or explicitly armed re-scan)
+      // Auto-dismiss the flip guide overlay the instant the user turns to the target face!
+      if (
+        flipPromptRef.current &&
+        isCenterValid &&
+        performance.now() >= cooldownUntilRef.current
+      ) {
+        setFlipPrompt(null);
+      }
+
+      // Auto-capture only when unscanned, past cooldown, not blocked by flip guide, and center matches
       const canAutoRun =
         autoCaptureRef.current &&
-        (!isCurrentCapturedRef.current || armedRescanFaceRef.current === currentFace) &&
+        !isCurrentCapturedRef.current &&
+        !flipPromptRef.current &&
         performance.now() >= cooldownUntilRef.current;
 
       if (!canAutoRun || !isCenterValid) {
@@ -405,7 +491,6 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         return;
       }
 
-      // Guard against lens covered / pitch dark
       const centerLum = 0.299 * centerRgb.r + 0.587 * centerRgb.g + 0.114 * centerRgb.b;
       if (centerLum < 25) {
         stableFramesRef.current = [];
@@ -431,7 +516,6 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         setAutoProgress(pct);
 
         if (count >= STABLE_FRAMES_NEEDED) {
-          // Average the last 3 steady frames to suppress camera noise
           const averaged = averageRgbFrames(stableFramesRef.current.slice(-3));
           const finalDetected = averaged.map((rgb, idx) =>
             idx === 4 ? currentFace : classifyColorLive(rgb, calibratedCentersRef.current),
@@ -445,29 +529,40 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
     }, SAMPLE_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [cameraReady, currentFace, facingMode]);
+  }, [scanStarted, cameraReady, currentFace, facingMode]);
 
   const handleManualCapture = () => {
+    setFlipPrompt(null);
     const raw = liveRgbRef.current.map((p) => ({ ...p }));
     commitCapture(raw, liveColors, false);
   };
 
-  const handleArmRescan = () => {
-    if (autoCapture) {
-      // Clear this face so auto-capture immediately re-arms for it
-      const nextRaw = { ...capturedRaw };
-      const nextFaces = { ...capturedFaces };
-      delete nextRaw[currentFace];
-      delete nextFaces[currentFace];
-      setCapturedRaw(nextRaw);
-      setCapturedFaces(nextFaces);
-      setEditingCell(null);
-      armedRescanFaceRef.current = currentFace;
-      cooldownUntilRef.current = performance.now() + 450;
-      showToast(`Đưa lại mặt ${meta.colorNameVi} vào khung để tự chụp`);
-    } else {
-      handleManualCapture();
-    }
+  /** Immediately clear current face so user can re-scan it cleanly */
+  const handleRescanCurrentFace = () => {
+    const nextRaw = { ...capturedRaw };
+    const nextFaces = { ...capturedFaces };
+    delete nextRaw[currentFace];
+    delete nextFaces[currentFace];
+    setCapturedRaw(nextRaw);
+    setCapturedFaces(nextFaces);
+    setEditingCell(null);
+    setFlipPrompt(null);
+    stableFramesRef.current = [];
+    setAutoProgress(0);
+    cooldownUntilRef.current = performance.now() + 450;
+  };
+
+  /** Reset all 6 faces to start scanning from scratch */
+  const handleResetAllFaces = () => {
+    setCapturedRaw({});
+    setCapturedFaces({});
+    setManualOverrides({});
+    setEditingCell(null);
+    setFlipPrompt(null);
+    setStepIdx(0);
+    stableFramesRef.current = [];
+    setAutoProgress(0);
+    cooldownUntilRef.current = performance.now() + 500;
   };
 
   const handleCorrectCell = (cellIndex: number, newColor: Face) => {
@@ -492,11 +587,92 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   };
 
   const activePreview = capturedFaces[currentFace];
-  const autoArmed = autoCapture && !isCurrentCaptured;
+  const autoArmed = autoCapture && !isCurrentCaptured && !flipPrompt;
+  const flipInfo = flipPrompt ? FLIP_TO_FACE[flipPrompt.targetFace] : null;
+  const flipTargetMeta = flipPrompt ? FACE_META[flipPrompt.targetFace] : null;
+
+  // Step 0: Preparation screen before opening camera (gives time to read orientation + fixes iOS gesture)
+  if (!scanStarted) {
+    return (
+      <div className="scanner-wrap">
+        {isIosInApp && (
+          <div className="inapp-warning-card">
+            <ExternalLink size={20} />
+            <div>
+              <strong>Bạn đang mở link trong Zalo / Messenger!</strong>
+              <p>
+                Trình duyệt trong Zalo trên iPhone sẽ ép camera bật toàn màn hình và bị đứng hình.
+                Hãy bấm nút <strong>⋯ / Chia sẻ → Mở bằng Safari</strong> để quét camera mượt 100%!
+              </p>
+            </div>
+          </div>
+        )}
+
+        <div className="scan-intro-card">
+          <div className="scan-intro-badge">QUÉT 6 MẶT TỰ ĐỘNG</div>
+          <h2>Cách cầm Rubik để quét cực nhanh</h2>
+
+          <div className="scan-intro-steps">
+            <div className="intro-step">
+              <span className="intro-step-num">1</span>
+              <div>
+                <strong>Bắt đầu từ mặt XANH LÁ</strong>
+                <p>
+                  Đưa mặt tâm <strong style={{ color: '#4ade80' }}>Xanh lá</strong> vào khung, mặt{' '}
+                  <strong style={{ color: '#f8fafc' }}>Trắng</strong> hướng lên trên.
+                </p>
+              </div>
+            </div>
+            <div className="intro-step">
+              <span className="intro-step-num">2</span>
+              <div>
+                <strong>Giữ yên ~1 giây — máy tự chụp</strong>
+                <p>Đặt khớp 9 ô vào khung lưới, khung xanh lá sáng lên là máy tự động chụp.</p>
+              </div>
+            </div>
+            <div className="intro-step">
+              <span className="intro-step-num">3</span>
+              <div>
+                <strong>Lật theo chỉ dẫn từng mặt</strong>
+                <p>Chụp xong mỗi mặt, màn hình sẽ báo rõ hướng lật sang mặt tiếp theo (sai mặt nào bấm chụp lại mặt đó ngay).</p>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="btn-primary btn-solve-cta"
+            onClick={() => setScanStarted(true)}
+          >
+            <Camera size={20} /> Bắt đầu mở Camera quét
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ width: '100%' }}
+            onClick={onSwitchToManual}
+          >
+            Hoặc chuyển sang Tô màu thủ công
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="scanner-wrap">
-      {/* 6-face progress tabs */}
+      {isIosInApp && (
+        <div className="inapp-warning-card">
+          <ExternalLink size={18} />
+          <div>
+            <strong>Mở bằng Safari để camera không bị đứng hình!</strong>
+            <p>Bấm <strong>⋯</strong> góc trên phải → <strong>Mở bằng Safari</strong>.</p>
+          </div>
+        </div>
+      )}
+
+      {/* 6-face progress tabs — tap any face to review or re-scan */}
       <div className="face-progress-bar">
         {SCAN_ORDER.map((f, idx) => {
           const done = Boolean(capturedFaces[f]);
@@ -508,6 +684,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
               className={`face-pill ${active ? 'active' : ''} ${done ? 'done' : ''}`}
               onClick={() => {
                 setStepIdx(idx);
+                setFlipPrompt(null);
                 setEditingCell(null);
               }}
             >
@@ -532,14 +709,26 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             {stepIdx + 1}/6 · Mặt {meta.colorNameVi.toUpperCase()}
           </span>
 
-          <button
-            type="button"
-            className={`auto-toggle-pill ${autoCapture ? 'on' : ''}`}
-            onClick={() => setAutoCapture((v) => !v)}
-          >
-            {autoCapture ? <Zap size={14} /> : <ZapOff size={14} />}
-            <span>{autoCapture ? 'Tự chụp: BẬT' : 'Tự chụp: TẮT'}</span>
-          </button>
+          <div className="scan-hero-controls">
+            <button
+              type="button"
+              className={`auto-toggle-pill ${autoCapture ? 'on' : ''}`}
+              onClick={() => setAutoCapture((v) => !v)}
+            >
+              {autoCapture ? <Zap size={13} /> : <ZapOff size={13} />}
+              <span>{autoCapture ? 'Tự chụp' : 'Thủ công'}</span>
+            </button>
+            {capturedCount > 0 && (
+              <button
+                type="button"
+                className="reset-scan-btn"
+                onClick={handleResetAllFaces}
+                title="Quét lại từ đầu cả 6 mặt"
+              >
+                <RotateCcw size={14} />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="scan-orient-grid">
@@ -573,9 +762,9 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
+              onClick={() => setCameraRetryKey((k) => k + 1)}
             >
-              <FlipHorizontal2 size={16} /> Đổi camera
+              <RefreshCw size={16} /> Thử lại
             </button>
             <button type="button" className="btn-primary" onClick={onSwitchToManual}>
               Tô màu thủ công
@@ -595,10 +784,60 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
 
           {flashActive && <div className="shutter-flash" />}
 
-          {/* Toast confirmation after auto-capture */}
-          {toastMsg && <div className="vf-toast">{toastMsg}</div>}
+          {/* Frozen video recovery overlay */}
+          {videoFrozen && (
+            <div className="vf-frozen-overlay">
+              <AlertCircle size={28} color="#fde047" />
+              <strong>Camera đang bị tạm dừng</strong>
+              <p>
+                {isIosInApp
+                  ? 'Trình duyệt trong Zalo không cho chạy camera liên tục. Hãy mở link bằng Safari!'
+                  : 'Bấm nút bên dưới để bật lại luồng camera.'}
+              </p>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setCameraRetryKey((k) => k + 1)}
+              >
+                <RefreshCw size={16} /> Chạy lại Camera
+              </button>
+            </div>
+          )}
 
-          {/* Unmistakable TOP orientation banner directly above 3x3 grid */}
+          {/* Direct Flip-Next Guide Overlay after capturing a face */}
+          {!videoFrozen && flipPrompt && flipInfo && flipTargetMeta && (
+            <div className="vf-flip-guide-overlay">
+              <div className="flip-done-pill">
+                <Check size={14} strokeWidth={3} /> Đã chụp xong mặt {flipPrompt.prevName}!
+              </div>
+
+              <div className="flip-arrow-circle">
+                {flipInfo.arrow === 'left' && <ArrowLeft size={34} strokeWidth={2.8} />}
+                {flipInfo.arrow === 'down' && <ArrowDown size={34} strokeWidth={2.8} />}
+                {flipInfo.arrow === 'up' && <ArrowUp size={34} strokeWidth={2.8} />}
+              </div>
+
+              <div className="flip-headline">{flipInfo.headline}</div>
+              <div className="flip-detail">{flipInfo.detail}</div>
+
+              <div
+                className="flip-target-pill"
+                style={{ backgroundColor: flipTargetMeta.hex, color: flipTargetMeta.textHex }}
+              >
+                Đưa tâm {flipTargetMeta.colorNameVi.toUpperCase()} vào khung để tự quét tiếp
+              </div>
+
+              <button
+                type="button"
+                className="flip-ready-btn"
+                onClick={() => setFlipPrompt(null)}
+              >
+                Đã lật xong · Mở khung quét ngay
+              </button>
+            </div>
+          )}
+
+          {/* Unmistakable TOP orientation banner */}
           <div
             className="vf-edge-banner vf-top-banner"
             style={{ backgroundColor: topMeta.hex, color: topMeta.textHex }}
@@ -606,7 +845,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             ⬆ TRÊN: {topMeta.colorNameVi.toUpperCase()}
           </div>
 
-          {/* Unmistakable BOTTOM orientation banner directly below 3x3 grid */}
+          {/* Unmistakable BOTTOM orientation banner */}
           <div
             className="vf-edge-banner vf-bottom-banner"
             style={{ backgroundColor: bottomMeta.hex, color: bottomMeta.textHex }}
@@ -624,7 +863,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             <FlipHorizontal2 size={18} />
           </button>
 
-          {/* 3x3 alignment grid (turns bright green while locking on for auto-capture) */}
+          {/* 3x3 alignment grid */}
           <div className={`vf-grid ${autoArmed && centerMatched ? 'locking' : ''}`}>
             {liveColors.map((col, idx) => (
               <div
@@ -653,14 +892,14 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             ))}
           </div>
 
-          {!cameraReady && (
+          {!cameraReady && !videoFrozen && (
             <div className="vf-loading">Đang mở camera...</div>
           )}
         </div>
       )}
 
       {/* Live Auto-Capture status & progress bar */}
-      {cameraReady && autoArmed && (
+      {cameraReady && !videoFrozen && autoArmed && (
         <div className={`auto-status-bar ${centerMatched ? 'matched' : ''}`}>
           <div className="auto-status-row">
             <span>
@@ -681,7 +920,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         </div>
       )}
 
-      {/* Captured preview for quick 1-tap fix on this face */}
+      {/* Captured preview for quick 1-tap fix or instant re-scan */}
       {activePreview && (
         <div className="captured-review-card">
           <div className="captured-review-left">
@@ -700,7 +939,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             </div>
             <div className="captured-review-info">
               <strong>Đã quét mặt {meta.colorNameVi}</strong>
-              <span>Chạm vào ô bên trái nếu muốn sửa màu lệch</span>
+              <span>Chạm ô bên trái để sửa màu, hoặc bấm Chụp lại bên dưới</span>
             </div>
           </div>
 
@@ -721,7 +960,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         </div>
       )}
 
-      {/* Primary scanner action bar (manual fallback always available) */}
+      {/* Primary scanner action bar */}
       <div className="scanner-actions">
         {capturedCount === 6 && (
           <button
@@ -736,12 +975,12 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         <button
           type="button"
           className="btn-capture"
-          disabled={!cameraReady}
-          onClick={isCurrentCaptured ? handleArmRescan : handleManualCapture}
+          disabled={!cameraReady || videoFrozen}
+          onClick={isCurrentCaptured ? handleRescanCurrentFace : handleManualCapture}
         >
           {isCurrentCaptured ? (
             <>
-              <RefreshCw size={18} /> Quét lại mặt {meta.colorNameVi}
+              <RefreshCw size={18} /> Chụp lại mặt {meta.colorNameVi}
             </>
           ) : autoCapture ? (
             <>
