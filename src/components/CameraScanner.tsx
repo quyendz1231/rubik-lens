@@ -14,6 +14,9 @@ import {
   ArrowLeft,
   ArrowDown,
   ArrowUp,
+  Pause,
+  Play,
+  Copy,
 } from 'lucide-react';
 import {
   classifyAllWithCenterCalibration,
@@ -28,7 +31,7 @@ interface CameraScannerProps {
 
 const STABLE_FRAMES_NEEDED = 6; // ~0.75s steady hold
 const SAMPLE_INTERVAL_MS = 125;
-const CAPTURE_COOLDOWN_MS = 900;
+const CAPTURE_COOLDOWN_MS = 950;
 
 interface FlipInstruction {
   arrow: 'left' | 'down' | 'up';
@@ -173,17 +176,19 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
 
   const isIosInApp = useMemo(() => detectIosInAppBrowser(), []);
 
-  // User must tap "Bắt đầu quét" first so they can read orientation & iOS gets a user gesture
   const [scanStarted, setScanStarted] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
-  const [videoFrozen, setVideoFrozen] = useState(false);
+  const [fullscreenBlocked, setFullscreenBlocked] = useState(false);
+  const [videoPausedBySystem, setVideoPausedBySystem] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [cameraRetryKey, setCameraRetryKey] = useState(0);
 
-  // Hands-free auto-capture toggle (ON by default)
+  // Explicit auto-capture & pause controls (user can pause/stop anytime!)
   const [autoCapture, setAutoCapture] = useState(true);
+  const [isScanPaused, setIsScanPaused] = useState(false);
   const [autoProgress, setAutoProgress] = useState(0);
   const [centerMatched, setCenterMatched] = useState(false);
   const [flipPrompt, setFlipPrompt] = useState<{ prevName: string; targetFace: Face } | null>(null);
@@ -192,13 +197,11 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const [liveColors, setLiveColors] = useState<Face[]>(() => Array(9).fill('F'));
   const liveRgbRef = useRef<RGB[]>(Array.from({ length: 9 }, () => ({ r: 128, g: 128, b: 128 })));
 
-  // Stability & video health tracking refs
+  // Stability tracking refs
   const prevRgbRef = useRef<RGB[] | null>(null);
   const prevColorsRef = useRef<Face[] | null>(null);
   const stableFramesRef = useRef<RGB[][]>([]);
   const cooldownUntilRef = useRef(0);
-  const lastVideoTimeRef = useRef(-1);
-  const frozenTicksRef = useRef(0);
 
   // Captured raw RGB samples per face + classified preview per face
   const [capturedRaw, setCapturedRaw] = useState<Partial<Record<Face, RGB[]>>>({});
@@ -213,6 +216,19 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const bottomMeta = FACE_META[meta.bottomRefFace];
   const capturedCount = Object.keys(capturedFaces).length;
   const isCurrentCaptured = Boolean(capturedFaces[currentFace]);
+
+  // Set inline playback attributes immediately when the <video> element mounts
+  const attachVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    if (el) {
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+      el.setAttribute('x5-playsinline', 'true');
+      el.setAttribute('x5-video-player-type', 'h5');
+      el.muted = true;
+      el.controls = false;
+    }
+  }, []);
 
   const calibratedCentersRef = useRef<Partial<Record<Face, RGB>>>({});
   useEffect(() => {
@@ -292,17 +308,20 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const autoCaptureRef = useRef(autoCapture);
   autoCaptureRef.current = autoCapture;
 
+  const isScanPausedRef = useRef(isScanPaused);
+  isScanPausedRef.current = isScanPaused;
+
   const flipPromptRef = useRef(flipPrompt);
   flipPromptRef.current = flipPrompt;
 
-  // Reset stability buffer whenever switching faces
+  // Immediately clear stability counters whenever paused, toggled off, or switching faces
   useEffect(() => {
     stableFramesRef.current = [];
     prevRgbRef.current = null;
     prevColorsRef.current = null;
     setAutoProgress(0);
     setCenterMatched(false);
-  }, [stepIdx]);
+  }, [stepIdx, isScanPaused, autoCapture]);
 
   // Start / restart camera ONLY after scanStarted is true
   useEffect(() => {
@@ -311,9 +330,41 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
     let cancelled = false;
     setCameraReady(false);
     setCameraError(null);
-    setVideoFrozen(false);
-    lastVideoTimeRef.current = -1;
-    frozenTicksRef.current = 0;
+    setFullscreenBlocked(false);
+    setVideoPausedBySystem(false);
+
+    const videoEl = videoRef.current;
+
+    // Catch iOS WKWebView (Zalo/Messenger) forcing native fullscreen player and stop it cleanly!
+    const handleBeginFullscreen = () => {
+      const v = videoRef.current as (HTMLVideoElement & { webkitExitFullscreen?: () => void }) | null;
+      try {
+        v?.webkitExitFullscreen?.();
+        v?.pause();
+      } catch {
+        // Ignore
+      }
+      setIsScanPaused(true);
+      setFullscreenBlocked(true);
+    };
+
+    const handleVideoPause = () => {
+      if (!cancelled) {
+        setVideoPausedBySystem(true);
+      }
+    };
+
+    const handleVideoPlay = () => {
+      if (!cancelled) {
+        setVideoPausedBySystem(false);
+      }
+    };
+
+    if (videoEl) {
+      videoEl.addEventListener('webkitbeginfullscreen', handleBeginFullscreen);
+      videoEl.addEventListener('pause', handleVideoPause);
+      videoEl.addEventListener('play', handleVideoPlay);
+    }
 
     async function startCamera() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -342,11 +393,11 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         streamRef.current = stream;
         const video = videoRef.current;
         if (video) {
-          // Set both standard and legacy webkit inline attributes before attaching stream
-          video.setAttribute('playsinline', 'true');
-          video.setAttribute('webkit-playsinline', 'true');
+          video.setAttribute('playsinline', '');
+          video.setAttribute('webkit-playsinline', '');
           video.setAttribute('x5-playsinline', 'true');
           video.muted = true;
+          video.controls = false;
           video.srcObject = stream;
           await video.play();
           setCameraReady(true);
@@ -370,12 +421,17 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
 
     return () => {
       cancelled = true;
+      if (videoEl) {
+        videoEl.removeEventListener('webkitbeginfullscreen', handleBeginFullscreen);
+        videoEl.removeEventListener('pause', handleVideoPause);
+        videoEl.removeEventListener('play', handleVideoPlay);
+      }
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     };
   }, [scanStarted, facingMode, cameraRetryKey]);
 
-  // Periodic color sampling + live center detection + hands-free auto-capture
+  // Periodic color sampling + hands-free auto-capture (NEVER forces video.play() automatically!)
   useEffect(() => {
     if (!scanStarted || !cameraReady) return;
 
@@ -384,22 +440,11 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       const canvas = canvasRef.current;
       if (!video || !canvas || video.videoWidth === 0 || video.videoHeight === 0) return;
 
-      // Detect paused or frozen video stream (common in iOS Zalo/Messenger WebView after native player closes)
-      if (video.paused || video.ended) {
-        video.play().catch(() => {});
-      }
-      if (video.currentTime === lastVideoTimeRef.current) {
-        frozenTicksRef.current++;
-        if (frozenTicksRef.current >= 12) {
-          setVideoFrozen(true);
-          stableFramesRef.current = [];
-          setAutoProgress(0);
-          return;
-        }
-      } else {
-        lastVideoTimeRef.current = video.currentTime;
-        frozenTicksRef.current = 0;
-        setVideoFrozen(false);
+      // If video is paused or user paused scan, do NOTHING — never hijack playback!
+      if (video.paused || video.ended || isScanPausedRef.current) {
+        stableFramesRef.current = [];
+        setAutoProgress(0);
+        return;
       }
 
       const size = 240;
@@ -467,7 +512,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       const isCenterValid = rawCenterDetected === currentFace || orangeAssist;
       setCenterMatched(isCenterValid);
 
-      // Auto-dismiss the flip guide overlay the instant the user turns to the target face!
+      // Auto-dismiss flip guide when user rotates to the new face
       if (
         flipPromptRef.current &&
         isCenterValid &&
@@ -476,9 +521,9 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         setFlipPrompt(null);
       }
 
-      // Auto-capture only when unscanned, past cooldown, not blocked by flip guide, and center matches
       const canAutoRun =
         autoCaptureRef.current &&
+        !isScanPausedRef.current &&
         !isCurrentCapturedRef.current &&
         !flipPromptRef.current &&
         performance.now() >= cooldownUntilRef.current;
@@ -531,13 +576,38 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
     return () => window.clearInterval(timer);
   }, [scanStarted, cameraReady, currentFace, facingMode]);
 
+  const handleCopyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // Fallback
+    }
+  };
+
+  const handleTogglePause = () => {
+    setIsScanPaused((prev) => {
+      const next = !prev;
+      if (next) {
+        stableFramesRef.current = [];
+        setAutoProgress(0);
+      } else {
+        cooldownUntilRef.current = performance.now() + 500;
+        if (videoRef.current?.paused) {
+          videoRef.current.play().catch(() => {});
+        }
+      }
+      return next;
+    });
+  };
+
   const handleManualCapture = () => {
     setFlipPrompt(null);
     const raw = liveRgbRef.current.map((p) => ({ ...p }));
     commitCapture(raw, liveColors, false);
   };
 
-  /** Immediately clear current face so user can re-scan it cleanly */
   const handleRescanCurrentFace = () => {
     const nextRaw = { ...capturedRaw };
     const nextFaces = { ...capturedFaces };
@@ -547,12 +617,12 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
     setCapturedFaces(nextFaces);
     setEditingCell(null);
     setFlipPrompt(null);
+    setIsScanPaused(false);
     stableFramesRef.current = [];
     setAutoProgress(0);
     cooldownUntilRef.current = performance.now() + 450;
   };
 
-  /** Reset all 6 faces to start scanning from scratch */
   const handleResetAllFaces = () => {
     setCapturedRaw({});
     setCapturedFaces({});
@@ -560,6 +630,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
     setEditingCell(null);
     setFlipPrompt(null);
     setStepIdx(0);
+    setIsScanPaused(false);
     stableFramesRef.current = [];
     setAutoProgress(0);
     cooldownUntilRef.current = performance.now() + 500;
@@ -587,23 +658,27 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   };
 
   const activePreview = capturedFaces[currentFace];
-  const autoArmed = autoCapture && !isCurrentCaptured && !flipPrompt;
+  const autoArmed = autoCapture && !isScanPaused && !isCurrentCaptured && !flipPrompt;
   const flipInfo = flipPrompt ? FLIP_TO_FACE[flipPrompt.targetFace] : null;
   const flipTargetMeta = flipPrompt ? FACE_META[flipPrompt.targetFace] : null;
 
-  // Step 0: Preparation screen before opening camera (gives time to read orientation + fixes iOS gesture)
+  // Step 0: Preparation screen before opening camera
   if (!scanStarted) {
     return (
       <div className="scanner-wrap">
         {isIosInApp && (
           <div className="inapp-warning-card">
             <ExternalLink size={20} />
-            <div>
-              <strong>Bạn đang mở link trong Zalo / Messenger!</strong>
+            <div style={{ flex: 1 }}>
+              <strong>Đang mở trong Zalo / Messenger!</strong>
               <p>
-                Trình duyệt trong Zalo trên iPhone sẽ ép camera bật toàn màn hình và bị đứng hình.
-                Hãy bấm nút <strong>⋯ / Chia sẻ → Mở bằng Safari</strong> để quét camera mượt 100%!
+                Trình duyệt trong Zalo trên iPhone <strong>tự ép camera mở toàn màn hình</strong>.
+                Hãy bấm <strong>⋯ → Mở bằng Safari</strong> (hoặc sao chép link dán vào Safari) để
+                camera nằm gọn trong khung vuông 3x3!
               </p>
+              <button type="button" className="copy-link-btn" onClick={handleCopyUrl}>
+                <Copy size={14} /> {copiedLink ? 'Đã chép link! Dán vào Safari nhé' : 'Sao chép link để mở Safari'}
+              </button>
             </div>
           </div>
         )}
@@ -627,14 +702,14 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
               <span className="intro-step-num">2</span>
               <div>
                 <strong>Giữ yên ~1 giây — máy tự chụp</strong>
-                <p>Đặt khớp 9 ô vào khung lưới, khung xanh lá sáng lên là máy tự động chụp.</p>
+                <p>Có thể bấm nút <strong>Tạm dừng</strong> hoặc chuyển sang <strong>Thủ công</strong> bất cứ lúc nào.</p>
               </div>
             </div>
             <div className="intro-step">
               <span className="intro-step-num">3</span>
               <div>
                 <strong>Lật theo chỉ dẫn từng mặt</strong>
-                <p>Chụp xong mỗi mặt, màn hình sẽ báo rõ hướng lật sang mặt tiếp theo (sai mặt nào bấm chụp lại mặt đó ngay).</p>
+                <p>Chụp xong mỗi mặt, màn hình sẽ báo rõ hướng lật sang mặt tiếp theo.</p>
               </div>
             </div>
           </div>
@@ -665,14 +740,14 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       {isIosInApp && (
         <div className="inapp-warning-card">
           <ExternalLink size={18} />
-          <div>
-            <strong>Mở bằng Safari để camera không bị đứng hình!</strong>
+          <div style={{ flex: 1 }}>
+            <strong>Zalo ép camera toàn màn hình — hãy mở bằng Safari!</strong>
             <p>Bấm <strong>⋯</strong> góc trên phải → <strong>Mở bằng Safari</strong>.</p>
           </div>
         </div>
       )}
 
-      {/* 6-face progress tabs — tap any face to review or re-scan */}
+      {/* 6-face progress tabs */}
       <div className="face-progress-bar">
         {SCAN_ORDER.map((f, idx) => {
           const done = Boolean(capturedFaces[f]);
@@ -699,7 +774,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         })}
       </div>
 
-      {/* Prominent Orientation Guide Card + Auto-capture toggle */}
+      {/* Prominent Orientation Guide Card + Auto / Pause / Reset controls */}
       <div className="scan-guide-card">
         <div className="scan-guide-hero">
           <span
@@ -710,10 +785,23 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
           </span>
 
           <div className="scan-hero-controls">
+            {autoCapture && (
+              <button
+                type="button"
+                className={`pause-scan-pill ${isScanPaused ? 'paused' : ''}`}
+                onClick={handleTogglePause}
+              >
+                {isScanPaused ? <Play size={13} /> : <Pause size={13} />}
+                <span>{isScanPaused ? 'Tiếp tục' : 'Tạm dừng'}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`auto-toggle-pill ${autoCapture ? 'on' : ''}`}
-              onClick={() => setAutoCapture((v) => !v)}
+              onClick={() => {
+                setAutoCapture((v) => !v);
+                setIsScanPaused(false);
+              }}
             >
               {autoCapture ? <Zap size={13} /> : <ZapOff size={13} />}
               <span>{autoCapture ? 'Tự chụp' : 'Thủ công'}</span>
@@ -774,38 +862,60 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       ) : (
         <div className="viewfinder-box">
           <video
-            ref={videoRef}
+            ref={attachVideoRef}
             playsInline
             muted
-            autoPlay
+            controls={false}
+            disablePictureInPicture
             className={`viewfinder-video ${facingMode === 'user' ? 'mirrored' : ''}`}
           />
           <canvas ref={canvasRef} style={{ display: 'none' }} />
 
           {flashActive && <div className="shutter-flash" />}
 
-          {/* Frozen video recovery overlay */}
-          {videoFrozen && (
+          {/* Fullscreen hijack caught (Zalo / Messenger WKWebView on iOS) */}
+          {fullscreenBlocked && (
             <div className="vf-frozen-overlay">
-              <AlertCircle size={28} color="#fde047" />
-              <strong>Camera đang bị tạm dừng</strong>
+              <ExternalLink size={28} color="#fde047" />
+              <strong>Trình duyệt này đang ép camera toàn màn hình</strong>
               <p>
-                {isIosInApp
-                  ? 'Trình duyệt trong Zalo không cho chạy camera liên tục. Hãy mở link bằng Safari!'
-                  : 'Bấm nút bên dưới để bật lại luồng camera.'}
+                Trên iPhone, ứng dụng Zalo/Messenger không cho hiển thị camera trong khung nhỏ.
+                Hãy mở link bằng <strong>Safari</strong> để camera nằm đúng trong khung 3x3!
               </p>
+              <button type="button" className="btn-primary" onClick={handleCopyUrl}>
+                <Copy size={16} /> {copiedLink ? 'Đã sao chép link!' : 'Sao chép link để mở Safari'}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={onSwitchToManual}
+              >
+                Hoặc dùng Tô màu thủ công
+              </button>
+            </div>
+          )}
+
+          {/* System paused video recovery (never auto-hijacks fullscreen!) */}
+          {!fullscreenBlocked && videoPausedBySystem && cameraReady && (
+            <div className="vf-frozen-overlay">
+              <Pause size={28} color="#7dd3fc" />
+              <strong>Camera đang tạm dừng</strong>
+              <p>Bấm nút bên dưới khi bạn sẵn sàng tiếp tục quét trong khung.</p>
               <button
                 type="button"
                 className="btn-primary"
-                onClick={() => setCameraRetryKey((k) => k + 1)}
+                onClick={() => {
+                  setIsScanPaused(false);
+                  videoRef.current?.play().catch(() => setCameraRetryKey((k) => k + 1));
+                }}
               >
-                <RefreshCw size={16} /> Chạy lại Camera
+                <Play size={16} /> Tiếp tục chạy Camera
               </button>
             </div>
           )}
 
           {/* Direct Flip-Next Guide Overlay after capturing a face */}
-          {!videoFrozen && flipPrompt && flipInfo && flipTargetMeta && (
+          {!fullscreenBlocked && !videoPausedBySystem && flipPrompt && flipInfo && flipTargetMeta && (
             <div className="vf-flip-guide-overlay">
               <div className="flip-done-pill">
                 <Check size={14} strokeWidth={3} /> Đã chụp xong mặt {flipPrompt.prevName}!
@@ -892,14 +1002,25 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             ))}
           </div>
 
-          {!cameraReady && !videoFrozen && (
+          {!cameraReady && !fullscreenBlocked && (
             <div className="vf-loading">Đang mở camera...</div>
           )}
         </div>
       )}
 
-      {/* Live Auto-Capture status & progress bar */}
-      {cameraReady && !videoFrozen && autoArmed && (
+      {/* Paused banner or Live Auto-Capture status bar */}
+      {cameraReady && !fullscreenBlocked && !videoPausedBySystem && isScanPaused && autoCapture && (
+        <div className="auto-status-bar paused-bar">
+          <div className="auto-status-row">
+            <span>⏸ Đang tạm dừng tự động chụp</span>
+            <button type="button" className="resume-mini-btn" onClick={handleTogglePause}>
+              <Play size={12} /> Tiếp tục
+            </button>
+          </div>
+        </div>
+      )}
+
+      {cameraReady && !fullscreenBlocked && !videoPausedBySystem && autoArmed && (
         <div className={`auto-status-bar ${centerMatched ? 'matched' : ''}`}>
           <div className="auto-status-row">
             <span>
@@ -975,7 +1096,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         <button
           type="button"
           className="btn-capture"
-          disabled={!cameraReady || videoFrozen}
+          disabled={!cameraReady || fullscreenBlocked || videoPausedBySystem}
           onClick={isCurrentCaptured ? handleRescanCurrentFace : handleManualCapture}
         >
           {isCurrentCaptured ? (
