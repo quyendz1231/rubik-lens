@@ -25,6 +25,7 @@ export function CubeNetEditor({
   const faceStickers = state.slice(faceOffset, faceOffset + 9);
   const meta = FACE_META[selectedFace];
   const topMeta = FACE_META[meta.topRefFace];
+  const bottomMeta = FACE_META[meta.bottomRefFace];
 
   return (
     <div className="editor-wrap">
@@ -62,11 +63,16 @@ export function CubeNetEditor({
             <span className="swatch-sm" style={{ backgroundColor: meta.hex }} />
             <strong>{meta.nameVi}</strong>
           </div>
-          <span className="top-ref-badge">
-            ⬆ Mép trên:{' '}
-            <span className="swatch-xs" style={{ backgroundColor: topMeta.hex }} />
-            {topMeta.colorNameVi}
-          </span>
+          <div className="editor-dir-badges">
+            <span className="top-ref-badge">
+              ⬆ <span className="swatch-xs" style={{ backgroundColor: topMeta.hex }} />
+              {topMeta.colorNameVi}
+            </span>
+            <span className="top-ref-badge">
+              ⬇ <span className="swatch-xs" style={{ backgroundColor: bottomMeta.hex }} />
+              {bottomMeta.colorNameVi}
+            </span>
+          </div>
         </div>
 
         <div className="big-3x3-grid">

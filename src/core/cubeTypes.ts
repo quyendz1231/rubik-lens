@@ -24,6 +24,8 @@ export interface FaceMeta {
   /** Which adjacent face should be at the TOP of the camera when scanning this face */
   topRefVi: string;
   topRefFace: Face;
+  /** Which adjacent face should be at the BOTTOM of the camera when scanning this face */
+  bottomRefFace: Face;
   scanHintVi: string;
 }
 
@@ -42,7 +44,8 @@ export const FACE_META: Record<Face, FaceMeta> = {
     rgb: { r: 238, g: 242, b: 246 },
     topRefVi: 'Xanh dương ở mép trên',
     topRefFace: 'B',
-    scanHintVi: 'Từ mặt Xanh lá, cúi mặt TRẮNG về phía camera (Xanh lá ở mép dưới).',
+    bottomRefFace: 'F',
+    scanHintVi: 'Cúi mặt TRẮNG vào camera — Xanh dương ở TRÊN, Xanh lá ở DƯỚI.',
   },
   R: {
     face: 'R',
@@ -53,7 +56,8 @@ export const FACE_META: Record<Face, FaceMeta> = {
     rgb: { r: 205, g: 38, b: 38 },
     topRefVi: 'Trắng ở mép trên',
     topRefFace: 'U',
-    scanHintVi: 'Từ mặt Xanh lá, xoay khối sang trái 90° để thấy mặt ĐỎ (Trắng vẫn ở trên).',
+    bottomRefFace: 'D',
+    scanHintVi: 'Từ Xanh lá xoay ngang sang trái 90° sang mặt ĐỎ — Trắng ở TRÊN, Vàng ở DƯỚI.',
   },
   F: {
     face: 'F',
@@ -64,7 +68,8 @@ export const FACE_META: Record<Face, FaceMeta> = {
     rgb: { r: 28, g: 168, b: 76 },
     topRefVi: 'Trắng ở mép trên',
     topRefFace: 'U',
-    scanHintVi: 'Cầm mặt tâm XANH LÁ hướng thẳng vào camera, tâm TRẮNG hướng lên trên.',
+    bottomRefFace: 'D',
+    scanHintVi: 'Đưa mặt tâm XANH LÁ vào camera — Trắng hướng lên TRÊN, Vàng hướng xuống DƯỚI.',
   },
   D: {
     face: 'D',
@@ -75,7 +80,8 @@ export const FACE_META: Record<Face, FaceMeta> = {
     rgb: { r: 238, g: 205, b: 25 },
     topRefVi: 'Xanh lá ở mép trên',
     topRefFace: 'F',
-    scanHintVi: 'Từ mặt Xanh lá, ngửa đáy VÀNG lên hướng camera (Xanh lá ở mép trên).',
+    bottomRefFace: 'B',
+    scanHintVi: 'Từ Xanh lá ngửa đáy VÀNG lên — Xanh lá ở TRÊN, Xanh dương ở DƯỚI.',
   },
   L: {
     face: 'L',
@@ -86,7 +92,8 @@ export const FACE_META: Record<Face, FaceMeta> = {
     rgb: { r: 236, g: 112, b: 24 },
     topRefVi: 'Trắng ở mép trên',
     topRefFace: 'U',
-    scanHintVi: 'Xoay tiếp sang trái 90° để thấy mặt CAM (Trắng vẫn ở trên).',
+    bottomRefFace: 'D',
+    scanHintVi: 'Xoay tiếp sang mặt CAM — Trắng vẫn ở TRÊN, Vàng vẫn ở DƯỚI.',
   },
   B: {
     face: 'B',
@@ -97,7 +104,8 @@ export const FACE_META: Record<Face, FaceMeta> = {
     rgb: { r: 30, g: 92, b: 215 },
     topRefVi: 'Trắng ở mép trên',
     topRefFace: 'U',
-    scanHintVi: 'Xoay tiếp sang trái 90° để thấy mặt XANH DƯƠNG (Trắng vẫn ở trên).',
+    bottomRefFace: 'D',
+    scanHintVi: 'Xoay tiếp sang mặt XANH DƯƠNG — Trắng vẫn ở TRÊN, Vàng vẫn ở DƯỚI.',
   },
 };
 

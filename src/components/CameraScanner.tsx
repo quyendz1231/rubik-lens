@@ -90,6 +90,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const currentFace = SCAN_ORDER[stepIdx];
   const meta = FACE_META[currentFace];
   const topMeta = FACE_META[meta.topRefFace];
+  const bottomMeta = FACE_META[meta.bottomRefFace];
   const capturedCount = Object.keys(capturedFaces).length;
   const isCurrentCaptured = Boolean(capturedFaces[currentFace]);
 
@@ -334,22 +335,38 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         })}
       </div>
 
-      {/* Orientation instruction card */}
+      {/* Prominent Orientation Guide Card */}
       <div className="scan-guide-card">
-        <div className="scan-guide-header">
-          <div className="scan-guide-title">
-            <span className="swatch-sm" style={{ backgroundColor: meta.hex }} />
-            <strong>
-              Mặt {stepIdx + 1}/6: {meta.colorNameVi} ({meta.face})
-            </strong>
-          </div>
-          <span className="top-ref-badge">
-            ⬆ Mép trên:{' '}
-            <span className="swatch-xs" style={{ backgroundColor: topMeta.hex }} />
-            {topMeta.colorNameVi}
+        <div className="scan-guide-hero">
+          <span
+            className="scan-target-chip"
+            style={{ backgroundColor: meta.hex, color: meta.textHex }}
+          >
+            {stepIdx + 1}/6 · Mặt {meta.colorNameVi.toUpperCase()}
           </span>
+          <span className="scan-guide-sub">Đưa ô tâm {meta.colorNameVi} vào chính giữa</span>
         </div>
-        <p className="scan-guide-text">{meta.scanHintVi}</p>
+
+        <div className="scan-orient-grid">
+          <div className="orient-pill">
+            <span className="orient-dir">⬆ HƯỚNG LÊN TRÊN</span>
+            <span
+              className="orient-color-tag"
+              style={{ backgroundColor: topMeta.hex, color: topMeta.textHex }}
+            >
+              {topMeta.colorNameVi}
+            </span>
+          </div>
+          <div className="orient-pill">
+            <span className="orient-dir">⬇ HƯỚNG XUỐNG DƯỚI</span>
+            <span
+              className="orient-color-tag"
+              style={{ backgroundColor: bottomMeta.hex, color: bottomMeta.textHex }}
+            >
+              {bottomMeta.colorNameVi}
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* Camera viewfinder */}
@@ -383,9 +400,20 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
 
           {flashActive && <div className="shutter-flash" />}
 
-          {/* Top orientation indicator inside camera */}
-          <div className="vf-top-pill">
-            ⬆ {topMeta.colorNameVi}
+          {/* Unmistakable TOP orientation banner directly above 3x3 grid */}
+          <div
+            className="vf-edge-banner vf-top-banner"
+            style={{ backgroundColor: topMeta.hex, color: topMeta.textHex }}
+          >
+            ⬆ TRÊN: {topMeta.colorNameVi.toUpperCase()}
+          </div>
+
+          {/* Unmistakable BOTTOM orientation banner directly below 3x3 grid */}
+          <div
+            className="vf-edge-banner vf-bottom-banner"
+            style={{ backgroundColor: bottomMeta.hex, color: bottomMeta.textHex }}
+          >
+            ⬇ DƯỚI: {bottomMeta.colorNameVi.toUpperCase()}
           </div>
 
           {/* Flip camera button */}
@@ -405,12 +433,24 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
                 key={idx}
                 className={`vf-cell ${idx === 4 ? 'vf-center' : ''}`}
               >
-                <span
-                  className="vf-sample-dot"
-                  style={{
-                    backgroundColor: FACE_META[idx === 4 ? currentFace : col].hex,
-                  }}
-                />
+                {idx === 4 ? (
+                  <span
+                    className="vf-center-label"
+                    style={{
+                      backgroundColor: meta.hex,
+                      color: meta.textHex,
+                    }}
+                  >
+                    TÂM {meta.colorNameVi.toUpperCase()}
+                  </span>
+                ) : (
+                  <span
+                    className="vf-sample-dot"
+                    style={{
+                      backgroundColor: FACE_META[col].hex,
+                    }}
+                  />
+                )}
               </div>
             ))}
           </div>
