@@ -8,7 +8,8 @@ import {
   CheckCircle2,
   Repeat,
 } from 'lucide-react';
-import { describeMove, FACE_META, type Move } from '../core/cubeTypes';
+import { describeMove, type Move } from '../core/cubeTypes';
+import { FrontMoveDiagram } from './FrontMoveDiagram';
 
 export type PlaySpeed = 'slow' | 'normal' | 'fast';
 
@@ -96,28 +97,19 @@ export function SolvePlayer({
         </div>
       ) : guide ? (
         <div className="move-instruction-card">
-          <div
-            className="move-notation-badge"
-            style={{
-              backgroundColor: FACE_META[guide.face].hex,
-              color: FACE_META[guide.face].textHex,
-            }}
-          >
-            {guide.move}
-          </div>
+          <FrontMoveDiagram move={guide.move} />
           <div className="move-instruction-body">
             <div className="move-instruction-title">{guide.titleVi}</div>
             <div className="move-instruction-detail">{guide.detailVi}</div>
+            <button
+              type="button"
+              className="replay-inline-btn"
+              disabled={isAnimating}
+              onClick={onReplayStep}
+            >
+              <Repeat size={13} /> Xem thử động tác này
+            </button>
           </div>
-          <button
-            type="button"
-            className="replay-icon-btn"
-            title="Xem lại hiệu ứng bước này"
-            disabled={isAnimating}
-            onClick={onReplayStep}
-          >
-            <Repeat size={17} />
-          </button>
         </div>
       ) : null}
 

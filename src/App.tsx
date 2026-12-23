@@ -10,6 +10,8 @@ import {
   Compass,
   Loader2,
   CheckCircle2,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { Cube3D, type ActiveAnimation } from './components/Cube3D';
 import { CameraScanner } from './components/CameraScanner';
@@ -31,9 +33,9 @@ import { solverClient } from './core/solverClient';
 type AppTab = 'scan' | 'edit' | 'solve';
 
 const SPEED_CONFIG: Record<PlaySpeed, { animMs: number; pauseMs: number }> = {
-  slow: { animMs: 720, pauseMs: 750 },
-  normal: { animMs: 420, pauseMs: 420 },
-  fast: { animMs: 220, pauseMs: 180 },
+  slow: { animMs: 850, pauseMs: 900 },
+  normal: { animMs: 560, pauseMs: 580 },
+  fast: { animMs: 280, pauseMs: 220 },
 };
 
 export function App() {
@@ -48,9 +50,10 @@ export function App() {
     return applyMoves(SOLVED_STATE, demoScramble);
   });
 
-  // Editor state
+  // Editor & view state
   const [selectedFace, setSelectedFace] = useState<Face>('F');
   const [resetCamSignal, setResetCamSignal] = useState(0);
+  const [lockFrontView, setLockFrontView] = useState(true);
 
   // Solver & playback state
   const [solving, setSolving] = useState(false);
@@ -364,16 +367,35 @@ export function App() {
             <section className={`stage-card ${tab === 'solve' ? 'stage-large' : ''}`}>
               <div className="stage-overlay-top">
                 <span className="orientation-chip">
-                  Cầm chuẩn: <strong>Trắng trên</strong> · <strong>Xanh lá trước</strong>
+                  Giữ cố định: <strong>Trắng trên</strong> · <strong>Xanh lá trước</strong>
                 </span>
-                <button
-                  type="button"
-                  className="stage-reset-btn"
-                  onClick={() => setResetCamSignal((n) => n + 1)}
-                  title="Đặt lại góc nhìn 3D"
-                >
-                  <Compass size={15} /> Góc chuẩn
-                </button>
+                {tab === 'solve' ? (
+                  <button
+                    type="button"
+                    className={`stage-reset-btn ${lockFrontView ? 'locked-pill' : ''}`}
+                    onClick={() => setLockFrontView((v) => !v)}
+                    title={lockFrontView ? 'Đang khóa cố định 1 mặt — bấm để xoay 360°' : 'Bấm để khóa cố định 1 mặt'}
+                  >
+                    {lockFrontView ? (
+                      <>
+                        <Lock size={14} /> Khóa 1 mặt
+                      </>
+                    ) : (
+                      <>
+                        <Unlock size={14} /> Xoay tự do
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="stage-reset-btn"
+                    onClick={() => setResetCamSignal((n) => n + 1)}
+                    title="Đặt lại góc nhìn 3D"
+                  >
+                    <Compass size={15} /> Góc chuẩn
+                  </button>
+                )}
               </div>
 
               <Cube3D
@@ -382,11 +404,16 @@ export function App() {
                 onAnimationEnd={handleAnimationEnd}
                 hintMove={upcomingMove}
                 focusFace={tab === 'edit' ? selectedFace : null}
+                lockedFrontView={tab === 'solve' && lockFrontView}
                 resetCameraSignal={resetCamSignal}
-                height={tab === 'solve' ? 300 : 215}
+                height={tab === 'solve' ? 305 : 215}
               />
 
-              <div className="stage-hint">Kéo ngón tay để xoay xem khối 3D</div>
+              <div className="stage-hint">
+                {tab === 'solve' && lockFrontView
+                  ? 'Đứng yên 1 mặt cố định · Chỉ cần gạt theo mũi tên'
+                  : 'Kéo ngón tay để xoay xem khối 3D'}
+              </div>
             </section>
 
             {/* Edit Mode Panel */}
