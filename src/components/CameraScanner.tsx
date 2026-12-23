@@ -7,6 +7,8 @@ import {
   RefreshCw,
   Sparkles,
   AlertCircle,
+  Zap,
+  ZapOff,
 } from 'lucide-react';
 import {
   classifyAllWithCenterCalibration,
@@ -17,6 +19,33 @@ import { FACE_META, FACE_ORDER, SCAN_ORDER, type Face, type RGB } from '../core/
 interface CameraScannerProps {
   onComplete: (cubeState: Face[]) => void;
   onSwitchToManual: () => void;
+}
+
+const STABLE_FRAMES_NEEDED = 6; // ~0.75s steady hold
+const SAMPLE_INTERVAL_MS = 125;
+const CAPTURE_COOLDOWN_MS = 1150;
+
+/** Subtle pleasant shutter chime via Web Audio API (no external asset needed) */
+function playCaptureBeep() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.09);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.15);
+    window.setTimeout(() => ctx.close().catch(() => {}), 250);
+  } catch {
+    // Ignore audio errors on muted/restricted devices
+  }
 }
 
 /** Compute glare-trimmed mean RGB inside a sampling rectangle */
@@ -44,7 +73,6 @@ function sampleCellRgb(
 
   if (pixels.length === 0) return { r: 128, g: 128, b: 128 };
 
-  // Sort by luminance and trim darkest 20% (bezel shadows) and brightest 20% (specular glare)
   pixels.sort((a, b) => a.lum - b.lum);
   const start = Math.floor(pixels.length * 0.2);
   const end = Math.max(start + 1, Math.ceil(pixels.length * 0.8));
@@ -66,6 +94,26 @@ function sampleCellRgb(
   };
 }
 
+function rgbDiff(a: RGB, b: RGB): number {
+  return Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b);
+}
+
+function averageRgbFrames(frames: RGB[][]): RGB[] {
+  if (frames.length === 0) return Array.from({ length: 9 }, () => ({ r: 128, g: 128, b: 128 }));
+  return Array.from({ length: 9 }, (_, cell) => {
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    for (const f of frames) {
+      r += f[cell].r;
+      g += f[cell].g;
+      b += f[cell].b;
+    }
+    const n = frames.length;
+    return { r: Math.round(r / n), g: Math.round(g / n), b: Math.round(b / n) };
+  });
+}
+
 export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -76,9 +124,22 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
 
+  // Hands-free auto-capture toggle (ON by default)
+  const [autoCapture, setAutoCapture] = useState(true);
+  const [autoProgress, setAutoProgress] = useState(0); // 0..100
+  const [centerMatched, setCenterMatched] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
   // Live 9 detected colors & raw RGB from camera feed
   const [liveColors, setLiveColors] = useState<Face[]>(() => Array(9).fill('F'));
   const liveRgbRef = useRef<RGB[]>(Array.from({ length: 9 }, () => ({ r: 128, g: 128, b: 128 })));
+
+  // Stability tracking refs for auto-capture
+  const prevRgbRef = useRef<RGB[] | null>(null);
+  const prevColorsRef = useRef<Face[] | null>(null);
+  const stableFramesRef = useRef<RGB[][]>([]);
+  const cooldownUntilRef = useRef(0);
+  const armedRescanFaceRef = useRef<Face | null>(null);
 
   // Captured raw RGB samples per face + classified preview per face
   const [capturedRaw, setCapturedRaw] = useState<Partial<Record<Face, RGB[]>>>({});
@@ -94,7 +155,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
   const capturedCount = Object.keys(capturedFaces).length;
   const isCurrentCaptured = Boolean(capturedFaces[currentFace]);
 
-  // Build calibrated centers from already-captured faces
+  // Keep refs synced for interval callback so we never restart the interval unnecessarily
   const calibratedCentersRef = useRef<Partial<Record<Face, RGB>>>({});
   useEffect(() => {
     const centers: Partial<Record<Face, RGB>> = {};
@@ -105,6 +166,95 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
     }
     calibratedCentersRef.current = centers;
   }, [capturedRaw]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((curr) => (curr === msg ? null : curr));
+    }, 1800);
+  }, []);
+
+  const commitCapture = useCallback(
+    (rawToSave: RGB[], detectedColors: Face[], isAuto: boolean) => {
+      const nextRaw: Partial<Record<Face, RGB[]>> = { ...capturedRaw, [currentFace]: rawToSave };
+      const nextFaces: Partial<Record<Face, Face[]>> = {
+        ...capturedFaces,
+        [currentFace]: detectedColors.map((c, idx) => (idx === 4 ? currentFace : c)),
+      };
+
+      // Visual & tactile feedback
+      setFlashActive(true);
+      window.setTimeout(() => setFlashActive(false), 200);
+      if (isAuto) {
+        playCaptureBeep();
+        navigator.vibrate?.(45);
+      }
+
+      // Reset stability counters & set cooldown before next face can auto-capture
+      stableFramesRef.current = [];
+      prevRgbRef.current = null;
+      prevColorsRef.current = null;
+      setAutoProgress(0);
+      cooldownUntilRef.current = performance.now() + CAPTURE_COOLDOWN_MS;
+      armedRescanFaceRef.current = null;
+
+      // Clear manual overrides for this re-captured face
+      const faceOffset = FACE_ORDER.indexOf(currentFace) * 9;
+      const cleanedOverrides = { ...manualOverrides };
+      for (let i = 0; i < 9; i++) {
+        delete cleanedOverrides[faceOffset + i];
+      }
+
+      setCapturedRaw(nextRaw);
+      setCapturedFaces(nextFaces);
+      setManualOverrides(cleanedOverrides);
+      setEditingCell(null);
+
+      const allDone = FACE_ORDER.every((f) => Boolean(nextRaw[f]));
+      if (allDone) {
+        const calibrated = classifyAllWithCenterCalibration(
+          nextRaw as Record<Face, RGB[]>,
+          cleanedOverrides,
+        );
+        const updatedMap: Partial<Record<Face, Face[]>> = {};
+        FACE_ORDER.forEach((f, fi) => {
+          updatedMap[f] = calibrated.slice(fi * 9, fi * 9 + 9);
+        });
+        setCapturedFaces(updatedMap);
+        showToast('✓ Đã quét đủ 6 mặt! Bấm Xác nhận & Giải ngay');
+      } else {
+        const nextUnscanned = SCAN_ORDER.findIndex((f, i) => i > stepIdx && !nextFaces[f]);
+        const targetIdx =
+          nextUnscanned !== -1
+            ? nextUnscanned
+            : SCAN_ORDER.findIndex((f) => !nextFaces[f]);
+        if (targetIdx !== -1) {
+          const nextFaceName = FACE_META[SCAN_ORDER[targetIdx]].colorNameVi;
+          showToast(`✓ Đã chụp ${meta.colorNameVi}! Xoay sang mặt ${nextFaceName}`);
+          setStepIdx(targetIdx);
+        }
+      }
+    },
+    [capturedFaces, capturedRaw, currentFace, manualOverrides, meta.colorNameVi, showToast, stepIdx],
+  );
+
+  const commitCaptureRef = useRef(commitCapture);
+  commitCaptureRef.current = commitCapture;
+
+  const isCurrentCapturedRef = useRef(isCurrentCaptured);
+  isCurrentCapturedRef.current = isCurrentCaptured;
+
+  const autoCaptureRef = useRef(autoCapture);
+  autoCaptureRef.current = autoCapture;
+
+  // Reset stability buffer whenever switching faces
+  useEffect(() => {
+    stableFramesRef.current = [];
+    prevRgbRef.current = null;
+    prevColorsRef.current = null;
+    setAutoProgress(0);
+    setCenterMatched(false);
+  }, [stepIdx]);
 
   // Start / restart camera
   useEffect(() => {
@@ -120,7 +270,6 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         return;
       }
       try {
-        // Stop any existing stream first
         streamRef.current?.getTracks().forEach((t) => t.stop());
 
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -168,7 +317,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
     };
   }, [facingMode]);
 
-  // Periodic color sampling from video frames
+  // Periodic color sampling & hands-free auto-capture engine
   useEffect(() => {
     if (!cameraReady) return;
 
@@ -186,7 +335,6 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
 
-      // Center-crop square matching CSS object-fit: cover
       const vw = video.videoWidth;
       const vh = video.videoHeight;
       const minDim = Math.min(vw, vh);
@@ -203,7 +351,6 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
 
       const img = ctx.getImageData(0, 0, size, size);
 
-      // The 3x3 viewfinder sits in the central 68% of the square preview
       const gridMargin = Math.floor(size * 0.16);
       const gridSize = size - gridMargin * 2;
       const cellSize = gridSize / 3;
@@ -212,6 +359,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
 
       const rgbs: RGB[] = [];
       const detected: Face[] = [];
+      let rawCenterDetected: Face = 'U';
 
       for (let r = 0; r < 3; r++) {
         for (let c = 0; c < 3; c++) {
@@ -219,68 +367,108 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
           const cy = Math.floor(gridMargin + r * cellSize + innerPad);
           const rgb = sampleCellRgb(img.data, size, cx, cy, sampleW, sampleW);
           rgbs.push(rgb);
+          const classified = classifyColorLive(rgb, calibratedCentersRef.current);
           if (r === 1 && c === 1) {
-            detected.push(currentFace); // Center sticker is fixed
+            rawCenterDetected = classified;
+            detected.push(currentFace);
           } else {
-            detected.push(classifyColorLive(rgb, calibratedCentersRef.current));
+            detected.push(classified);
           }
         }
       }
 
       liveRgbRef.current = rgbs;
       setLiveColors(detected);
-    }, 140);
+
+      // Check if center matches the expected face (with forgiving Red/Orange assist)
+      const centerRgb = rgbs[4];
+      const calR = calibratedCentersRef.current.R;
+      const orangeAssist =
+        currentFace === 'L' &&
+        rawCenterDetected === 'R' &&
+        Boolean(calR) &&
+        centerRgb.g > calR!.g + 16;
+      const isCenterValid = rawCenterDetected === currentFace || orangeAssist;
+      setCenterMatched(isCenterValid);
+
+      // Auto-capture logic: only active for unscanned faces (or explicitly armed re-scan)
+      const canAutoRun =
+        autoCaptureRef.current &&
+        (!isCurrentCapturedRef.current || armedRescanFaceRef.current === currentFace) &&
+        performance.now() >= cooldownUntilRef.current;
+
+      if (!canAutoRun || !isCenterValid) {
+        stableFramesRef.current = [];
+        prevRgbRef.current = rgbs;
+        prevColorsRef.current = detected;
+        setAutoProgress(0);
+        return;
+      }
+
+      // Guard against lens covered / pitch dark
+      const centerLum = 0.299 * centerRgb.r + 0.587 * centerRgb.g + 0.114 * centerRgb.b;
+      if (centerLum < 25) {
+        stableFramesRef.current = [];
+        setAutoProgress(0);
+        return;
+      }
+
+      const prevRgb = prevRgbRef.current;
+      const prevCols = prevColorsRef.current;
+      const isSteady =
+        prevRgb !== null &&
+        prevCols !== null &&
+        detected.every((col, i) => col === prevCols[i]) &&
+        rgbs.every((rgb, i) => rgbDiff(rgb, prevRgb[i]) < 46);
+
+      prevRgbRef.current = rgbs;
+      prevColorsRef.current = detected;
+
+      if (isSteady) {
+        stableFramesRef.current.push(rgbs);
+        const count = stableFramesRef.current.length;
+        const pct = Math.min(100, Math.round((count / STABLE_FRAMES_NEEDED) * 100));
+        setAutoProgress(pct);
+
+        if (count >= STABLE_FRAMES_NEEDED) {
+          // Average the last 3 steady frames to suppress camera noise
+          const averaged = averageRgbFrames(stableFramesRef.current.slice(-3));
+          const finalDetected = averaged.map((rgb, idx) =>
+            idx === 4 ? currentFace : classifyColorLive(rgb, calibratedCentersRef.current),
+          );
+          commitCaptureRef.current(averaged, finalDetected, true);
+        }
+      } else {
+        stableFramesRef.current = [];
+        setAutoProgress(0);
+      }
+    }, SAMPLE_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
   }, [cameraReady, currentFace, facingMode]);
 
-  const handleCapture = useCallback(() => {
+  const handleManualCapture = () => {
     const raw = liveRgbRef.current.map((p) => ({ ...p }));
-    const nextRaw: Partial<Record<Face, RGB[]>> = { ...capturedRaw, [currentFace]: raw };
-    const nextFaces: Partial<Record<Face, Face[]>> = {
-      ...capturedFaces,
-      [currentFace]: liveColors.map((c, idx) => (idx === 4 ? currentFace : c)),
-    };
+    commitCapture(raw, liveColors, false);
+  };
 
-    // Subtle capture flash feedback
-    setFlashActive(true);
-    window.setTimeout(() => setFlashActive(false), 180);
-
-    // Clear manual overrides for this re-captured face
-    const faceOffset = FACE_ORDER.indexOf(currentFace) * 9;
-    const cleanedOverrides = { ...manualOverrides };
-    for (let i = 0; i < 9; i++) {
-      delete cleanedOverrides[faceOffset + i];
+  const handleArmRescan = () => {
+    if (autoCapture) {
+      // Clear this face so auto-capture immediately re-arms for it
+      const nextRaw = { ...capturedRaw };
+      const nextFaces = { ...capturedFaces };
+      delete nextRaw[currentFace];
+      delete nextFaces[currentFace];
+      setCapturedRaw(nextRaw);
+      setCapturedFaces(nextFaces);
+      setEditingCell(null);
+      armedRescanFaceRef.current = currentFace;
+      cooldownUntilRef.current = performance.now() + 450;
+      showToast(`Đưa lại mặt ${meta.colorNameVi} vào khung để tự chụp`);
+    } else {
+      handleManualCapture();
     }
-
-    setCapturedRaw(nextRaw);
-    setCapturedFaces(nextFaces);
-    setManualOverrides(cleanedOverrides);
-    setEditingCell(null);
-
-    // If all 6 faces are now captured, run adaptive 6-center LAB calibration automatically!
-    const allDone = FACE_ORDER.every((f) => Boolean(nextRaw[f]));
-    if (allDone) {
-      const calibrated = classifyAllWithCenterCalibration(
-        nextRaw as Record<Face, RGB[]>,
-        cleanedOverrides,
-      );
-      const updatedMap: Partial<Record<Face, Face[]>> = {};
-      FACE_ORDER.forEach((f, fi) => {
-        updatedMap[f] = calibrated.slice(fi * 9, fi * 9 + 9);
-      });
-      setCapturedFaces(updatedMap);
-    } else if (stepIdx < SCAN_ORDER.length - 1) {
-      // Automatically advance to the next unscanned face
-      const nextUnscanned = SCAN_ORDER.findIndex((f, i) => i > stepIdx && !nextFaces[f]);
-      if (nextUnscanned !== -1) {
-        setStepIdx(nextUnscanned);
-      } else {
-        const anyUnscanned = SCAN_ORDER.findIndex((f) => !nextFaces[f]);
-        if (anyUnscanned !== -1) setStepIdx(anyUnscanned);
-      }
-    }
-  }, [capturedFaces, capturedRaw, currentFace, liveColors, manualOverrides, stepIdx]);
+  };
 
   const handleCorrectCell = (cellIndex: number, newColor: Face) => {
     if (cellIndex === 4) return;
@@ -296,16 +484,15 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
 
   const handleFinishAll = () => {
     if (capturedCount < 6) return;
-    // Build final 54-sticker array in URFDLB order
     const finalState: Face[] = [];
     for (const f of FACE_ORDER) {
-      const arr = capturedFaces[f]!;
-      finalState.push(...arr);
+      finalState.push(...capturedFaces[f]!);
     }
     onComplete(finalState);
   };
 
   const activePreview = capturedFaces[currentFace];
+  const autoArmed = autoCapture && !isCurrentCaptured;
 
   return (
     <div className="scanner-wrap">
@@ -335,7 +522,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         })}
       </div>
 
-      {/* Prominent Orientation Guide Card */}
+      {/* Prominent Orientation Guide Card + Auto-capture toggle */}
       <div className="scan-guide-card">
         <div className="scan-guide-hero">
           <span
@@ -344,7 +531,15 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
           >
             {stepIdx + 1}/6 · Mặt {meta.colorNameVi.toUpperCase()}
           </span>
-          <span className="scan-guide-sub">Đưa ô tâm {meta.colorNameVi} vào chính giữa</span>
+
+          <button
+            type="button"
+            className={`auto-toggle-pill ${autoCapture ? 'on' : ''}`}
+            onClick={() => setAutoCapture((v) => !v)}
+          >
+            {autoCapture ? <Zap size={14} /> : <ZapOff size={14} />}
+            <span>{autoCapture ? 'Tự chụp: BẬT' : 'Tự chụp: TẮT'}</span>
+          </button>
         </div>
 
         <div className="scan-orient-grid">
@@ -400,6 +595,9 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
 
           {flashActive && <div className="shutter-flash" />}
 
+          {/* Toast confirmation after auto-capture */}
+          {toastMsg && <div className="vf-toast">{toastMsg}</div>}
+
           {/* Unmistakable TOP orientation banner directly above 3x3 grid */}
           <div
             className="vf-edge-banner vf-top-banner"
@@ -426,8 +624,8 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             <FlipHorizontal2 size={18} />
           </button>
 
-          {/* 3x3 alignment grid */}
-          <div className="vf-grid">
+          {/* 3x3 alignment grid (turns bright green while locking on for auto-capture) */}
+          <div className={`vf-grid ${autoArmed && centerMatched ? 'locking' : ''}`}>
             {liveColors.map((col, idx) => (
               <div
                 key={idx}
@@ -458,6 +656,28 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
           {!cameraReady && (
             <div className="vf-loading">Đang mở camera...</div>
           )}
+        </div>
+      )}
+
+      {/* Live Auto-Capture status & progress bar */}
+      {cameraReady && autoArmed && (
+        <div className={`auto-status-bar ${centerMatched ? 'matched' : ''}`}>
+          <div className="auto-status-row">
+            <span>
+              {autoProgress > 0
+                ? '🎯 Đang khóa mặt... Giữ yên tay nhé!'
+                : centerMatched
+                  ? '✨ Đúng tâm rồi! Giữ yên 1 giây để tự chụp...'
+                  : `Đưa mặt tâm ${meta.colorNameVi.toUpperCase()} vào chính giữa khung`}
+            </span>
+            {autoProgress > 0 && <strong>{autoProgress}%</strong>}
+          </div>
+          <div className="auto-progress-track">
+            <div
+              className="auto-progress-fill"
+              style={{ width: `${autoProgress}%` }}
+            />
+          </div>
         </div>
       )}
 
@@ -501,17 +721,31 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
         </div>
       )}
 
-      {/* Primary scanner action bar */}
+      {/* Primary scanner action bar (manual fallback always available) */}
       <div className="scanner-actions">
+        {capturedCount === 6 && (
+          <button
+            type="button"
+            className="btn-primary btn-solve-cta"
+            onClick={handleFinishAll}
+          >
+            <Sparkles size={18} /> Xác nhận 6 mặt &amp; Giải ngay <ChevronRight size={18} />
+          </button>
+        )}
+
         <button
           type="button"
           className="btn-capture"
           disabled={!cameraReady}
-          onClick={handleCapture}
+          onClick={isCurrentCaptured ? handleArmRescan : handleManualCapture}
         >
           {isCurrentCaptured ? (
             <>
               <RefreshCw size={18} /> Quét lại mặt {meta.colorNameVi}
+            </>
+          ) : autoCapture ? (
+            <>
+              <Camera size={18} /> Hoặc bấm chụp thủ công ngay
             </>
           ) : (
             <>
@@ -519,16 +753,6 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
             </>
           )}
         </button>
-
-        {capturedCount === 6 && (
-          <button
-            type="button"
-            className="btn-primary btn-solve-cta"
-            onClick={handleFinishAll}
-          >
-            <Sparkles size={18} /> Xác nhận 6 mặt & Giải ngay <ChevronRight size={18} />
-          </button>
-        )}
       </div>
     </div>
   );

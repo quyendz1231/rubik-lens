@@ -97,7 +97,7 @@ export function classifyColorLive(rgb: RGB, calibratedCenters?: Partial<Record<F
 
   // Otherwise use a hybrid HSV + LAB heuristic that handles warm indoor lighting well
   const hsv = rgbToHsv(rgb);
-  if (hsv.s < 0.24 && hsv.v > 0.35) {
+  if (hsv.s < 0.28 && hsv.v > 0.38) {
     return 'U'; // White
   }
 
