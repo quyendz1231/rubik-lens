@@ -5,6 +5,7 @@ import { FACE_META, FACE_ORDER, SCAN_ORDER, type Face } from '../core/cubeTypes'
 interface CubeNetEditorProps {
   state: Face[];
   selectedFace: Face;
+  badIndices?: number[];
   onSelectFace: (face: Face) => void;
   onChangeSticker: (globalIndex: number, color: Face) => void;
 }
@@ -12,10 +13,12 @@ interface CubeNetEditorProps {
 export function CubeNetEditor({
   state,
   selectedFace,
+  badIndices = [],
   onSelectFace,
   onChangeSticker,
 }: CubeNetEditorProps) {
   const [brushColor, setBrushColor] = useState<Face>('F');
+  const badSet = new Set(badIndices);
 
   // Count how many stickers of each color are currently on the cube
   const counts: Record<Face, number> = { U: 0, R: 0, F: 0, D: 0, L: 0, B: 0 };
@@ -34,11 +37,12 @@ export function CubeNetEditor({
         {SCAN_ORDER.map((f) => {
           const offset = FACE_ORDER.indexOf(f) * 9;
           const active = f === selectedFace;
+          const hasBad = Array.from({ length: 9 }, (_, i) => offset + i).some((g) => badSet.has(g));
           return (
             <button
               key={f}
               type="button"
-              className={`editor-face-tab ${active ? 'active' : ''}`}
+              className={`editor-face-tab ${active ? 'active' : ''} ${hasBad ? 'has-error' : ''}`}
               onClick={() => onSelectFace(f)}
             >
               <div className="thumb-3x3">
@@ -78,12 +82,13 @@ export function CubeNetEditor({
         <div className="big-3x3-grid">
           {faceStickers.map((col, idx) => {
             const isCenter = idx === 4;
+            const isBad = badSet.has(faceOffset + idx);
             return (
               <button
                 key={idx}
                 type="button"
                 disabled={isCenter}
-                className={`big-sticker-btn ${isCenter ? 'center-locked' : ''}`}
+                className={`big-sticker-btn ${isCenter ? 'center-locked' : ''} ${isBad ? 'bad-sticker' : ''}`}
                 style={{
                   backgroundColor: FACE_META[col].hex,
                   color: FACE_META[col].textHex,
@@ -91,7 +96,7 @@ export function CubeNetEditor({
                 onClick={() => onChangeSticker(faceOffset + idx, brushColor)}
                 aria-label={`Ô ${idx + 1}: ${FACE_META[col].colorNameVi}`}
               >
-                {isCenter && <Lock size={16} opacity={0.65} />}
+                {isCenter ? <Lock size={16} opacity={0.65} /> : isBad ? <span className="bad-dot">!</span> : null}
               </button>
             );
           })}

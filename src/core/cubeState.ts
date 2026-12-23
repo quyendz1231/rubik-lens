@@ -233,6 +233,10 @@ export interface ValidationResult {
   valid: boolean;
   errorVi?: string;
   hintVi?: string;
+  /** Sticker global indices (0..53) that belong to invalid/duplicate pieces */
+  badIndices?: number[];
+  /** Suggested face to inspect first */
+  focusFace?: Face;
 }
 
 function parity(perm: number[]): number {
@@ -312,10 +316,13 @@ export function validateCubeState(state: Face[]): ValidationResult {
     }
 
     if (matchedId === -1 || seenCorners.has(matchedId)) {
+      const badIndices = [a, b, c];
       return {
         valid: false,
-        errorVi: 'Có viên góc bị sai màu hoặc trùng lặp.',
-        hintVi: 'Kiểm tra kỹ các ô góc trên 6 mặt — có thể 1 mặt bị quét xoay ngược chiều hoặc nhầm Đỏ/Cam.',
+        errorVi: 'Có viên góc bị sai màu hoặc quét lệch chiều mặt.',
+        hintVi: 'Kiểm tra các ô đang khoanh đỏ (thường do 1 ô bị nhầm Đỏ↔Cam hoặc Trắng↔Vàng).',
+        badIndices,
+        focusFace: FACE_ORDER[Math.floor(a / 9)],
       };
     }
     seenCorners.add(matchedId);
@@ -350,10 +357,13 @@ export function validateCubeState(state: Face[]): ValidationResult {
     }
 
     if (matchedId === -1 || seenEdges.has(matchedId)) {
+      const badIndices = [a, b];
       return {
         valid: false,
-        errorVi: 'Có viên cạnh bị sai màu hoặc trùng lặp.',
-        hintVi: 'Kiểm tra lại các ô cạnh (giữa các mép), có thể 1 mặt đã bị quét nhầm chiều.',
+        errorVi: 'Có viên cạnh bị sai màu hoặc quét lệch chiều mặt.',
+        hintVi: 'Kiểm tra các ô đang khoanh đỏ để sửa lại cho khớp khối thật.',
+        badIndices,
+        focusFace: FACE_ORDER[Math.floor(a / 9)],
       };
     }
     seenEdges.add(matchedId);
@@ -386,4 +396,166 @@ export function validateCubeState(state: Face[]): ValidationResult {
   }
 
   return { valid: true };
+}
+
+/** Rotate a 9-sticker face clockwise by `turns` (0..3) */
+function rotateFaceSlice(face9: Face[], turns: number): Face[] {
+  let curr = face9;
+  const t = ((turns % 4) + 4) % 4;
+  for (let k = 0; k < t; k++) {
+    curr = [
+      curr[6], curr[3], curr[0],
+      curr[7], curr[4], curr[1],
+      curr[8], curr[5], curr[2],
+    ];
+  }
+  return curr;
+}
+
+function buildRotatedState(faces: Face[][], rots: number[]): Face[] {
+  const out: Face[] = [];
+  for (let fi = 0; fi < 6; fi++) {
+    const f = rots[fi] === 0 ? faces[fi] : rotateFaceSlice(faces[fi], rots[fi]);
+    out.push(...f);
+  }
+  return out;
+}
+
+export interface AutoFixResult {
+  fixed: boolean;
+  state: Face[];
+  noteVi?: string;
+}
+
+/**
+ * Automatically repairs common camera-scan mistakes before falling back to manual editing:
+ * 1) Any face(s) accidentally scanned rotated 90°/180°/270° (especially U White & D Yellow!)
+ * 2) Single-sticker count mismatch (10/9 vs 8/9), optionally combined with 1 rotated face
+ * 3) Single confused color pair swap (Red↔Orange or White↔Yellow)
+ */
+export function autoFixScannedCube(state: Face[]): AutoFixResult {
+  if (validateCubeState(state).valid) {
+    return { fixed: false, state };
+  }
+
+  // Count colors
+  const counts: Record<Face, number> = { U: 0, R: 0, F: 0, D: 0, L: 0, B: 0 };
+  for (const c of state) counts[c]++;
+  const allNine = FACE_ORDER.every((f) => counts[f] === 9);
+
+  // Stage 1: If color counts are 9/9, search all 4^6 = 4096 face rotations (fewest rotations first)
+  if (allNine) {
+    const faces = FACE_ORDER.map((_, fi) => state.slice(fi * 9, fi * 9 + 9));
+    // Pre-generate rotation tuples ordered by number of rotated faces (1..6), preferring U(0) & D(3)
+    const combos: number[][] = [];
+    for (let a = 0; a < 4; a++)
+      for (let b = 0; b < 4; b++)
+        for (let c = 0; c < 4; c++)
+          for (let d = 0; d < 4; d++)
+            for (let e = 0; e < 4; e++)
+              for (let f = 0; f < 4; f++) {
+                if (a + b + c + d + e + f === 0) continue;
+                combos.push([a, b, c, d, e, f]);
+              }
+
+    combos.sort((x, y) => {
+      const cx = x.filter((v) => v !== 0).length;
+      const cy = y.filter((v) => v !== 0).length;
+      if (cx !== cy) return cx - cy;
+      // Tie-break: prefer rotating U(0) and D(3) since humans mostly mis-orient top/bottom
+      const px = (x[0] ? 0 : 1) + (x[3] ? 0 : 1);
+      const py = (y[0] ? 0 : 1) + (y[3] ? 0 : 1);
+      return px - py;
+    });
+
+    for (const rots of combos) {
+      const candidate = buildRotatedState(faces, rots);
+      if (validateCubeState(candidate).valid) {
+        const rotatedNames = FACE_ORDER.filter((_, fi) => rots[fi] !== 0)
+          .map((f) => FACE_META[f].colorNameVi)
+          .join(', ');
+        return {
+          fixed: true,
+          state: candidate,
+          noteVi: `Đã tự động xoay lại đúng chiều cho mặt ${rotatedNames}!`,
+        };
+      }
+    }
+
+    // Stage 1b: 9/9 counts but 1 confused pair swapped (Red↔Orange or White↔Yellow)
+    const pairs: [Face, Face][] = [
+      ['R', 'L'],
+      ['U', 'D'],
+      ['D', 'L'],
+    ];
+    for (const [c1, c2] of pairs) {
+      const idx1: number[] = [];
+      const idx2: number[] = [];
+      for (let i = 0; i < 54; i++) {
+        if (i % 9 === 4) continue;
+        if (state[i] === c1) idx1.push(i);
+        if (state[i] === c2) idx2.push(i);
+      }
+      for (const a of idx1) {
+        for (const b of idx2) {
+          const cand = [...state];
+          cand[a] = c2;
+          cand[b] = c1;
+          if (validateCubeState(cand).valid) {
+            return {
+              fixed: true,
+              state: cand,
+              noteVi: `Đã tự sửa 1 cặp ô bị nhầm giữa ${FACE_META[c1].colorNameVi} và ${FACE_META[c2].colorNameVi}!`,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // Stage 2: Exactly 1 excess color (10/9) and 1 missing color (8/9) -> try flipping 1 sticker (+ up to 1 rotated face)
+  const excess = FACE_ORDER.filter((f) => counts[f] > 9);
+  const missing = FACE_ORDER.filter((f) => counts[f] < 9);
+  if (
+    excess.length === 1 &&
+    missing.length === 1 &&
+    counts[excess[0]] === 10 &&
+    counts[missing[0]] === 8
+  ) {
+    const overColor = excess[0];
+    const underColor = missing[0];
+
+    for (let i = 0; i < 54; i++) {
+      if (i % 9 === 4 || state[i] !== overColor) continue;
+      const patched = [...state];
+      patched[i] = underColor;
+
+      if (validateCubeState(patched).valid) {
+        return {
+          fixed: true,
+          state: patched,
+          noteVi: `Đã tự sửa 1 ô bị lệch màu (${FACE_META[overColor].colorNameVi} → ${FACE_META[underColor].colorNameVi})!`,
+        };
+      }
+
+      // Also check if 1 face (like U or D) was rotated at the same time
+      const faces = FACE_ORDER.map((_, fi) => patched.slice(fi * 9, fi * 9 + 9));
+      for (let fi = 0; fi < 6; fi++) {
+        for (let r = 1; r <= 3; r++) {
+          const rots = [0, 0, 0, 0, 0, 0];
+          rots[fi] = r;
+          const cand = buildRotatedState(faces, rots);
+          if (validateCubeState(cand).valid) {
+            return {
+              fixed: true,
+              state: cand,
+              noteVi: `Đã tự căn lại chiều mặt ${FACE_META[FACE_ORDER[fi]].colorNameVi} và sửa 1 ô màu lệch!`,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return { fixed: false, state };
 }

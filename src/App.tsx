@@ -21,6 +21,7 @@ import { SplashScreen } from './components/SplashScreen';
 import {
   applyMove,
   applyMoves,
+  autoFixScannedCube,
   generateScramble,
   isSolvedState,
   SOLVED_STATE,
@@ -58,6 +59,7 @@ export function App() {
   // Solver & playback state
   const [solving, setSolving] = useState(false);
   const [solveError, setSolveError] = useState<string | null>(null);
+  const [autoFixNote, setAutoFixNote] = useState<string | null>(null);
   const [solutionMoves, setSolutionMoves] = useState<Move[]>([]);
   const [solveTimeMs, setSolveTimeMs] = useState<number | null>(null);
   const [currentStep, setCurrentStep] = useState(0);
@@ -166,17 +168,31 @@ export function App() {
   };
 
   const handleScanComplete = (scannedState: Face[]) => {
-    setInitialState(scannedState);
     setSolutionMoves([]);
     setCurrentStep(0);
     setSolveError(null);
-    const check = validateCubeState(scannedState);
+    setAutoFixNote(null);
+
+    // Automatically repair common scan mistakes (rotated U/D face, 1 misread sticker, or Red/Orange swap)!
+    const repaired = autoFixScannedCube(scannedState);
+    const finalState = repaired.state;
+    setInitialState(finalState);
+
+    const check = validateCubeState(finalState);
     if (check.valid) {
-      startSolveForState(scannedState);
+      if (repaired.fixed && repaired.noteVi) {
+        setAutoFixNote(repaired.noteVi);
+      }
+      startSolveForState(finalState);
     } else {
-      // Drop user right into Edit tab so they can fix the highlighted mismatch in 1 tap
-      setSolveError(`${check.errorVi ?? ''} ${check.hintVi ?? ''}`.trim());
+      if (check.focusFace) {
+        setSelectedFace(check.focusFace);
+      }
+      setSolveError(
+        `Chưa giải được do ảnh quét bị lệch màu: ${check.errorVi ?? ''} ${check.hintVi ?? ''}`.trim(),
+      );
       setTab('edit');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -363,6 +379,28 @@ export function App() {
 
         {tab !== 'scan' && (
           <>
+            {/* Top-most error or auto-fix notification so the user NEVER misses why it switched tabs */}
+            {tab === 'edit' && (solveError || !validation.valid) && (
+              <div className="alert-card alert-prominent">
+                <AlertTriangle size={20} />
+                <div style={{ flex: 1 }}>
+                  <strong>{solveError ? 'Cần sửa lại ô màu bị quét lệch' : validation.errorVi}</strong>
+                  <p>
+                    {solveError
+                      ? solveError
+                      : validation.hintVi}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {tab === 'solve' && autoFixNote && (
+              <div className="autofix-banner">
+                <Sparkles size={16} />
+                <span>{autoFixNote}</span>
+              </div>
+            )}
+
             {/* Interactive 3D Cube Stage */}
             <section className={`stage-card ${tab === 'solve' ? 'stage-large' : ''}`}>
               <div className="stage-overlay-top">
@@ -419,29 +457,10 @@ export function App() {
             {/* Edit Mode Panel */}
             {tab === 'edit' && (
               <section className="edit-panel">
-                {solveError && (
-                  <div className="alert-card">
-                    <AlertTriangle size={18} />
-                    <div>
-                      <strong>Cần chỉnh lại màu một chút</strong>
-                      <p>{solveError}</p>
-                    </div>
-                  </div>
-                )}
-
-                {!solveError && !validation.valid && (
-                  <div className="alert-card">
-                    <AlertTriangle size={18} />
-                    <div>
-                      <strong>{validation.errorVi}</strong>
-                      {validation.hintVi && <p>{validation.hintVi}</p>}
-                    </div>
-                  </div>
-                )}
-
                 <CubeNetEditor
                   state={initialState}
                   selectedFace={selectedFace}
+                  badIndices={validation.badIndices}
                   onSelectFace={setSelectedFace}
                   onChangeSticker={handleStickerChange}
                 />
