@@ -73,9 +73,9 @@ function getStickerTexture(face: Face): THREE.CanvasTexture {
   return tex;
 }
 
-// Steady front-focused angle: clearly shows all 9 Front stickers + subtle peek of Top & Right layers
+// Steady front-focused angle: clearly shows all 9 Front stickers + clear view of Top & Right + Back arrow
 const LOCKED_FRONT_THETA = 0.24;
-const LOCKED_FRONT_PHI = 1.24;
+const LOCKED_FRONT_PHI = 1.16;
 
 // Free isometric angle
 const DEFAULT_THETA = 0.56;
@@ -430,7 +430,7 @@ export function Cube3D({
       phi: initPhi,
       targetTheta: initTheta,
       targetPhi: initPhi,
-      radius: 7.7,
+      radius: 8.5,
       anim: null as NonNullable<typeof sceneRef.current>['anim'],
     };
     sceneRef.current = ctx;

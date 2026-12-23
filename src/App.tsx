@@ -406,7 +406,7 @@ export function App() {
                 focusFace={tab === 'edit' ? selectedFace : null}
                 lockedFrontView={tab === 'solve' && lockFrontView}
                 resetCameraSignal={resetCamSignal}
-                height={tab === 'solve' ? 305 : 215}
+                height={tab === 'solve' ? 260 : 205}
               />
 
               <div className="stage-hint">

@@ -129,7 +129,7 @@ export function FrontMoveDiagram({ move }: FrontMoveDiagramProps) {
 
   return (
     <div className="front-diagram-box" aria-hidden="true">
-      <svg viewBox="0 0 64 64" width="60" height="60">
+      <svg viewBox="0 0 64 64" width="80" height="80">
         {/* Back layer glow outline for B moves */}
         {face === 'B' && (
           <rect
