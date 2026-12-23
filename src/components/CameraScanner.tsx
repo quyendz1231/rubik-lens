@@ -112,40 +112,35 @@ function sampleCellRgb(
   w: number,
   h: number,
 ): RGB {
-  const pixels: { r: number; g: number; b: number; lum: number }[] = [];
-  const step = Math.max(1, Math.floor(Math.min(w, h) / 10));
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+  const step = Math.max(1, Math.floor(Math.min(w, h) / 8));
 
   for (let y = y0; y < y0 + h; y += step) {
     for (let x = x0; x < x0 + w; x += step) {
       const idx = (y * imgWidth + x) * 4;
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      pixels.push({ r, g, b, lum });
+      rs.push(data[idx]);
+      gs.push(data[idx + 1]);
+      bs.push(data[idx + 2]);
     }
   }
 
-  if (pixels.length === 0) return { r: 128, g: 128, b: 128 };
+  if (rs.length === 0) return { r: 128, g: 128, b: 128 };
 
-  pixels.sort((a, b) => a.lum - b.lum);
-  const start = Math.floor(pixels.length * 0.2);
-  const end = Math.max(start + 1, Math.ceil(pixels.length * 0.8));
-
-  let sr = 0;
-  let sg = 0;
-  let sb = 0;
-  const count = end - start;
-  for (let i = start; i < end; i++) {
-    sr += pixels[i].r;
-    sg += pixels[i].g;
-    sb += pixels[i].b;
-  }
+  const trimmedMean = (arr: number[]) => {
+    arr.sort((a, b) => a - b);
+    const start = Math.floor(arr.length * 0.25);
+    const end = Math.max(start + 1, Math.ceil(arr.length * 0.75));
+    let sum = 0;
+    for (let i = start; i < end; i++) sum += arr[i];
+    return Math.round(sum / (end - start));
+  };
 
   return {
-    r: Math.round(sr / count),
-    g: Math.round(sg / count),
-    b: Math.round(sb / count),
+    r: trimmedMean(rs),
+    g: trimmedMean(gs),
+    b: trimmedMean(bs),
   };
 }
 
@@ -475,7 +470,7 @@ export function CameraScanner({ onComplete, onSwitchToManual }: CameraScannerPro
       const gridMargin = Math.floor(size * 0.16);
       const gridSize = size - gridMargin * 2;
       const cellSize = gridSize / 3;
-      const innerPad = cellSize * 0.3;
+      const innerPad = cellSize * 0.34;
       const sampleW = Math.max(4, Math.floor(cellSize - innerPad * 2));
 
       const rgbs: RGB[] = [];
