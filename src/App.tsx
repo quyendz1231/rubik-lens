@@ -15,6 +15,7 @@ import { Cube3D, type ActiveAnimation } from './components/Cube3D';
 import { CameraScanner } from './components/CameraScanner';
 import { CubeNetEditor } from './components/CubeNetEditor';
 import { SolvePlayer, type PlaySpeed } from './components/SolvePlayer';
+import { SplashScreen } from './components/SplashScreen';
 import {
   applyMove,
   applyMoves,
@@ -36,6 +37,7 @@ const SPEED_CONFIG: Record<PlaySpeed, { animMs: number; pauseMs: number }> = {
 };
 
 export function App() {
+  const [showSplash, setShowSplash] = useState(true);
   const [tab, setTab] = useState<AppTab>('edit');
   const [solverReady, setSolverReady] = useState(false);
 
@@ -263,7 +265,9 @@ export function App() {
   const cube3dState = tab === 'solve' ? solveDisplayState : initialState;
 
   return (
-    <div className="app-shell">
+    <>
+      {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
+      <div className="app-shell">
       {/* Header */}
       <header className="app-header">
         <div className="brand">
@@ -478,7 +482,12 @@ export function App() {
           </>
         )}
       </main>
+
+      <footer className="app-footer">
+        © 2026 <strong>quyendz123</strong> · RubikLens
+      </footer>
     </div>
+    </>
   );
 }
 

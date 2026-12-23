@@ -1073,3 +1073,200 @@ body {
     transform: rotate(360deg);
   }
 }
+
+/* VIP Splash Screen */
+.splash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 32%, #17254a 0%, #070b16 68%);
+  overflow: hidden;
+  transition: opacity 0.42s ease, transform 0.42s ease;
+  cursor: pointer;
+}
+
+.splash-overlay.exiting {
+  opacity: 0;
+  transform: scale(1.03);
+  pointer-events: none;
+}
+
+.splash-ambient {
+  position: absolute;
+  width: 340px;
+  height: 340px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(250, 204, 21, 0.2) 0%,
+    rgba(56, 189, 248, 0.16) 45%,
+    transparent 72%
+  );
+  filter: blur(28px);
+  animation: splashPulse 2.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.splash-content {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  animation: splashFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-logo-ring {
+  padding: 6px;
+  border-radius: 28px;
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.7), rgba(56, 189, 248, 0.75));
+  box-shadow: 0 0 42px rgba(56, 189, 248, 0.35), 0 12px 30px rgba(0, 0, 0, 0.55);
+  margin-bottom: 18px;
+}
+
+.splash-logo {
+  display: block;
+  width: 84px;
+  height: 84px;
+  border-radius: 22px;
+}
+
+.splash-title {
+  margin: 0;
+  font-size: 2rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  background: linear-gradient(135deg, #ffffff 15%, #bae6fd 65%, #fde047 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.splash-subtitle {
+  margin: 4px 0 22px;
+  font-size: 0.84rem;
+  color: #94a3b8;
+  letter-spacing: 0.02em;
+}
+
+.splash-vip-card {
+  width: 100%;
+  padding: 15px 18px;
+  border-radius: 18px;
+  background: linear-gradient(160deg, rgba(30, 41, 59, 0.78), rgba(15, 23, 42, 0.92));
+  border: 1px solid rgba(250, 204, 21, 0.38);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 22px;
+}
+
+.splash-vip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.22), rgba(245, 158, 11, 0.16));
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #fde047;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.splash-author {
+  font-size: 0.98rem;
+  color: #e2e8f0;
+  margin-top: 2px;
+}
+
+.splash-author strong {
+  background: linear-gradient(135deg, #fef08a, #f59e0b);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.splash-rights {
+  font-size: 0.72rem;
+  color: #94a3b8;
+}
+
+.splash-loader-track {
+  width: 180px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.splash-loader-bar {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #fde047);
+  transform-origin: left center;
+  animation: splashLoad 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.splash-tap-hint {
+  margin-top: 10px;
+  font-size: 0.7rem;
+  color: rgba(148, 163, 184, 0.65);
+}
+
+.app-footer {
+  text-align: center;
+  font-size: 0.72rem;
+  color: rgba(148, 163, 184, 0.7);
+  padding: 6px 0 2px;
+}
+
+.app-footer strong {
+  color: #fde047;
+  font-weight: 700;
+}
+
+@keyframes splashFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes splashPulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes splashLoad {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
