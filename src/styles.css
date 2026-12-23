@@ -346,6 +346,7 @@ body {
 .thumb-3x3 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
   gap: 2px;
   width: 30px;
   height: 30px;
@@ -394,6 +395,7 @@ body {
 .big-3x3-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
   gap: 8px;
   width: 210px;
   height: 210px;
@@ -405,6 +407,9 @@ body {
 }
 
 .big-sticker-btn {
+  width: 100%;
+  height: 100%;
+  padding: 0;
   border: none;
   border-radius: 10px;
   display: flex;
@@ -715,6 +720,7 @@ body {
 .mini-grid-edit {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
   gap: 4px;
   width: 78px;
   height: 78px;
@@ -725,6 +731,9 @@ body {
 }
 
 .mini-edit-cell {
+  width: 100%;
+  height: 100%;
+  padding: 0;
   border: 2px solid transparent;
   border-radius: 4px;
   cursor: pointer;
